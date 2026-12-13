@@ -251,7 +251,8 @@
     }
     return out;
   }
-  const breakQ = [];
+  const breakQ = [], supportQ = new Map();
+  let worldEpoch = 0;
   function makeLetter(g, frozen = true, angle = 0) {
     const el = document.createElement('div');
     el.className = 'l'; el.textContent = g.ch;
@@ -581,12 +582,13 @@
   }
   function collapse() {
     shake = 34; sfx.quake();
+    const epoch = worldEpoch;
     const all = [...letters, ...images].filter(o => o.alive && !o.melt && !o.drip);
     for (const o of all) {
       const y = o.body.position.y;
-      setTimeout(() => { if (H.active) release(o, rand(-1.5, 1.5), rand(-2, 1), rand(-0.08, 0.08)); }, (Hh - y) * 1.6 + rand(0, 260));
+      setTimeout(() => { if (H.active && !H.rewinding && epoch === worldEpoch) release(o, rand(-1.5, 1.5), rand(-2, 1), rand(-0.08, 0.08)); }, (Hh - y) * 1.6 + rand(0, 260));
     }
-    for (const c of cards) if (!c.loose) setTimeout(() => { if (H.active) loosen(c, rand(-1, 1), rand(-1, 0.5), rand(-0.03, 0.03)); }, (Hh - c.q.b) * 1.6 + rand(100, 400));
+    for (const c of cards) if (!c.loose) setTimeout(() => { if (H.active && !H.rewinding && epoch === worldEpoch) loosen(c, rand(-1, 1), rand(-1, 0.5), rand(-0.03, 0.03)); }, (Hh - c.q.b) * 1.6 + rand(100, 400));
     for (let i = 0; i < 40; i++) particles.push({ x: rand(0, W), y: Hh + 10, vx: rand(-1, 1), vy: rand(-3, -1), life: rand(1.5, 3), size: rand(20, 50), color: '120,110,100', g: -0.01, smoke: true });
   }
   function toggleZeroG() {
@@ -909,6 +911,14 @@
       // what's in water floats: a bit more than its weight upwards, and the water slows it
       for (const o of wet) { if (!o.alive || !o.body || o.body.isStatic) continue; const b = o.body; Body.applyForce(b, b.position, { x: 0, y: -b.mass * engine.gravity.scale * (zeroG ? 0 : 1.35) }); Body.setVelocity(b, { x: b.velocity.x * 0.96, y: b.velocity.y * 0.94 }); }
       Engine.update(engine, STEP); acc -= STEP;
+    }
+    // Resolve structural failures outside Matter's collision callback, bounded per frame.
+    for (const [c, hit] of [...supportQ].slice(0, 4)) {
+      supportQ.delete(c);
+      if (c.loose) continue;
+      loosen(c, hit.x, hit.y, hit.spin);
+      if (!calmMotion) shake = Math.max(shake, Math.min(5, hit.speed * 0.18));
+      for (let i = 0; i < 7 && particles.length < 600; i++) particles.push({ x: hit.px + rand(-12, 12), y: c.q.t, vx: rand(-2, 2), vy: rand(-2.5, -0.3), life: rand(0.25, 0.65), size: rand(2, 6), color: '150,140,130', g: 0.08, smoke: true });
     }
     if (++probeN % 6 === 0) senses();
     const blend = acc / STEP;
@@ -1271,12 +1281,25 @@
     for (const el of [de, bd]) if (el) hideEl(el, 'overflow', 'hidden');
 
     engine = Engine.create({ enableSleeping: true, positionIterations: 6, velocityIterations: 4 });
-    engine.gravity.y = 1; engine.gravity.x = 0; acc = 0; breakQ.length = 0; dentBoxes = null;
+    engine.gravity.y = 1; engine.gravity.x = 0; acc = 0; breakQ.length = 0; supportQ.clear(); worldEpoch++; dentBoxes = null;
     // tilt: gravity leans, settled words are woken so they slide, and the matter layer leans too
     if (window.CadenceTilt) { unTilt && unTilt(); unTilt = window.CadenceTilt.listen(v => { if (engine) { const was = engine.gravity.x; engine.gravity.x = v * 0.9; if (Math.abs(was - engine.gravity.x) > 0.04) for (const b of Composite.allBodies(engine.world)) if (!b.isStatic && b.isSleeping) Sleeping.set(b, false); } if (fxw && fxw.tilt) fxw.tilt(v); }); }
     // a word that slams into something (the floor, a wall, another piece) hard enough breaks into its letters
     Events.on(engine, 'collisionStart', e => {
       for (const pr of e.pairs) for (const [a, b] of [[pr.bodyA, pr.bodyB], [pr.bodyB, pr.bodyA]]) {
+        // A heavy moving object can knock a real page shelf loose. Use normal speed,
+        // not tangential sliding, and a mass-relative impulse threshold.
+        if (a.label === 'shelf' && !b.isStatic && b.velocity && Number.isFinite(b.mass)) {
+          const c = cards.find(c => c.shelf === a && !c.loose);
+          if (c) {
+            const n = pr.collision.normal, speed = Math.abs(b.velocity.x * n.x + b.velocity.y * n.y);
+            const mass = (c.q.r - c.q.l) * (c.q.b - c.q.t) * 0.0008;
+            if (speed > 7 && b.mass * speed > Math.max(12, mass * 2.5)) {
+              const hit = { speed, px: b.position.x, x: clamp(b.velocity.x * 0.35, -8, 8), y: clamp(b.velocity.y * 0.35, -8, 8), spin: clamp((b.position.x - (c.q.l + c.q.r) / 2) / (c.q.r - c.q.l) * speed * 0.025, -0.2, 0.2) };
+              if (!supportQ.has(c) || supportQ.get(c).speed < speed) supportQ.set(c, hit);
+            }
+          }
+        }
         const pn = panes.length && panes.find(q => q.body === a);
         if (pn && !pn.broken && Math.hypot(a.velocity.x - (b.velocity ? b.velocity.x : 0), a.velocity.y - (b.velocity ? b.velocity.y : 0)) > 15) { holoQ.push([pn, { x: a.velocity.x, y: a.velocity.y }]); continue; }
         const o = bodyMap.get(a.id); if (!o || !o.alive || (o.kind !== 'W' && o.kind !== 'L')) continue;
@@ -1380,6 +1403,7 @@
   function stop() {
     if (!H.active) return;
     if (unTilt) { const u = unTilt; unTilt = null; u(); }
+    worldEpoch++; supportQ.clear();
     H.active = false; H.rewinding = false; cancelAnimationFrame(raf); raining = false; tellFx('stop', 0, 0); document.documentElement.classList.remove('havoc-open');
     removeEventListener('keydown', onKey, true); removeEventListener('resize', onResize);
     try { Engine.clear(engine); } catch (e) {}
