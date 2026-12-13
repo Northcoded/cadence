@@ -792,3 +792,7 @@ The user picked, for THING: the foil logo, a Foil theme, and holo in Havoc. (CRA
 
 ### Havoc next pass (2026-12-13)
 Preserve both engines and seven bosses. First pass deduplicates setup observers and discovery polling, guards stale discovery replies and remote reports, updates boss descriptions. Next: full plugin disable teardown, world preservation across modes and resize, shared controls, replay, portals and gravity zones, contraptions, terrestrial ecosystems, new bosses, autonomous Director and optional session-based multiplayer. Keep all play optional and reversible. Existing Havoc browser tests passed on the preceding commit; new changes need CI.
+
+
+### Havoc design north star (user, 2026-12-13)
+Prioritize believable physical interaction with the actual page over decorative effects or feature count. Magical tools may change physical rules, but their consequences should have coherent weight, momentum, friction, restitution, support, buoyancy and settling. Build on existing Matter.js and Elements coupling: cascading structural failures, material-specific responses, natural landing and piles, fluid/debris interaction, and visually delightful emergent chain reactions. Preserve reversibility, optional play, all existing tools and bosses. Evaluate actual page interactions and performance before claiming improvement; add deterministic regression scenarios for settling, collisions, support failure and restoration. Director and bosses should use the same physical world, not canned overlays. Prioritize this work before adding more tools.
