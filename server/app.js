@@ -75,7 +75,7 @@ async function handle(req, res) {
     if (rel.endsWith('/')) rel += 'index.html';
     if (leaf === '/login') rel = '/login.html';
     const file = path.normalize(path.join(PUBLIC_DIR, rel));
-    if (!file.startsWith(PUBLIC_DIR)) return send(res, 403, 'Forbidden', 'text/plain');
+    if (file !== PUBLIC_DIR && !file.startsWith(PUBLIC_DIR + path.sep)) return send(res, 403, 'Forbidden', 'text/plain');
     // vendored libraries (fonts, engines, Harper's 20 MB WebAssembly) don't change between deploys of the same build:
     // the browser keeps them and asks "still the same?" (304), and big ones go out gzipped (compressed once, kept in memory)
     if (rel.startsWith('/vendor/')) return sendVendor(req, res, file);
