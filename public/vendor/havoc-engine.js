@@ -115,7 +115,13 @@
     const now = performance.now();
     if (now - tickT > 100) { tickT = now; tickN = 0; }
     if (tickN >= 6 || (o.lastTick && now - o.lastTick < 120)) return;   // a few at a time, so a pile settling is a patter, not a roar
-    tickN++; o.lastTick = now; sfx.tick(v, o.h || 14);
+    tickN++; o.lastTick = now;
+    if (o.kind === 'C' || o.kind === 'I') {
+      const weight = Math.sqrt(Math.max(0.01, o.body.mass));
+      const gain = clamp(v * weight * 0.004, 0.015, 0.22);
+      noise(0.09, { freq: o.kind === 'C' ? 480 : 950, gain, attack: 0.002 });
+      tone(o.kind === 'C' ? 105 : 180, 55, 0.12, { gain: gain * 0.6 });
+    } else sfx.tick(v, o.h || 14);
   }
 
   /* ------------------------------------------------------------------ harvesting the page */
@@ -246,7 +252,9 @@
       const l = makeLetter({ ...p.g, ch: p.ch, x: x - p.g.w / 2, y: y - p.g.h / 2, home: [p.g.x, p.g.y] }, false, a);
       Composite.add(engine.world, l.body);
       const out_ = Math.sign(p.dx || rand(-1, 1));
-      Body.setVelocity(l.body, { x: bv.x + vx + out_ * rand(0.5, 2.5), y: bv.y + vy + rand(-2, 1) }); Body.setAngularVelocity(l.body, spin + rand(-0.3, 0.3));
+      // Preserve the tangential velocity of each fragment from the rotating parent.
+      const omega = b.isStatic ? 0 : b.angularVelocity;
+      Body.setVelocity(l.body, { x: bv.x + vx - omega * (y - b.position.y) + out_ * rand(0.3, 1.5), y: bv.y + vy + omega * (x - b.position.x) + rand(-0.8, 0.8) }); Body.setAngularVelocity(l.body, omega + spin + rand(-0.15, 0.15));
       out.push(l);
     }
     return out;
@@ -1302,9 +1310,11 @@
         }
         const pn = panes.length && panes.find(q => q.body === a);
         if (pn && !pn.broken && Math.hypot(a.velocity.x - (b.velocity ? b.velocity.x : 0), a.velocity.y - (b.velocity ? b.velocity.y : 0)) > 15) { holoQ.push([pn, { x: a.velocity.x, y: a.velocity.y }]); continue; }
-        const o = bodyMap.get(a.id); if (!o || !o.alive || (o.kind !== 'W' && o.kind !== 'L')) continue;
+        const o = bodyMap.get(a.id); if (!o || !o.alive) continue;
         const rv = Math.hypot(a.velocity.x - (b.velocity ? b.velocity.x : 0), a.velocity.y - (b.velocity ? b.velocity.y : 0));
-        if (rv > 2.2 && !muted) landed(o, rv);
+        const normal = pr.collision.normal;
+        const impact = Math.abs((a.velocity.x - b.velocity.x) * normal.x + (a.velocity.y - b.velocity.y) * normal.y);
+        if (!a.isStatic && impact > 2.2 && !muted) landed(o, impact);
         if (o.kind === 'W' && !o.queued && rv > BREAK * 1.5) { o.queued = true; breakQ.push([o, { x: a.velocity.x, y: a.velocity.y }]); }
       }
     });
