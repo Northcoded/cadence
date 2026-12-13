@@ -1219,7 +1219,7 @@
     hud.addEventListener('pointerover', e => {
       const b = e.target.closest('button'); if (!b || b.dataset.mode || PHONE) return;
       const t = TOOLS.find(x => x.id === b.dataset.id);
-      const label = t ? `<b>${t.name}</b> · ${t.hint}` : b.dataset.id === 'sound' ? (muted ? 'Sound off · M' : 'Sound on · M') : b.dataset.id === 'reset' ? 'Rebuild the page and start over' : b.dataset.id === 'fight' ? '<b>Wizard vs bosses</b> · a pixel wizard fights four bosses on this page' : 'Exit and restore · Esc';
+      const label = t ? `<b>${t.name}</b> · ${t.hint}` : b.dataset.id === 'sound' ? (muted ? 'Sound off · M' : 'Sound on · M') : b.dataset.id === 'reset' ? 'Rebuild the page and start over' : b.dataset.id === 'fight' ? '<b>Wizard vs bosses</b> · a pixel wizard fights seven bosses on this page' : 'Exit and restore · Esc';
       tipEl.style.setProperty('--c', t ? t.color : '#fff'); tipEl.innerHTML = label; tipEl.classList.add('show');
     });
     hud.addEventListener('pointerout', () => tipEl.classList.remove('show'));

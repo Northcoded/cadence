@@ -11,6 +11,7 @@
   const remember = m => { try { localStorage.setItem(MODE_KEY, m); } catch {} };
   const running = () => (window.__havoc && window.__havoc.active) || (window.__elements && window.__elements.active);
   let loadingPhysics = null, loadingElements = null;
+  let observer = null, discovery = null, reportTimer = null, setupEpoch = 0;
 
   async function open(api, m) {
     try {
@@ -69,7 +70,7 @@
         clearTimeout(Tilt.chk); Tilt.chk = setTimeout(() => { if (Tilt.live && !Tilt.got) try { window.CadenceIsland && window.CadenceIsland.toast('Tilt is on but the phone isn\'t sending motion. Check Settings → Safari → Motion & Orientation Access'); } catch {} }, 2500);
       }
     },
-    detach() { if (Tilt.live) { Tilt.live = false; removeEventListener('deviceorientation', Tilt.onOrient); } Tilt.v = 0; Tilt.subs.forEach(f => f(0)); },
+    detach() { clearTimeout(Tilt.chk); if (Tilt.live) { Tilt.live = false; removeEventListener('deviceorientation', Tilt.onOrient); } Tilt.v = 0; Tilt.subs.forEach(f => f(0)); },
     listen(fn) { Tilt.subs.add(fn); if (Tilt.wanted()) Tilt.attach(); return () => { Tilt.subs.delete(fn); fn(0); if (!Tilt.subs.size) Tilt.detach(); }; },
   };
 
@@ -84,7 +85,7 @@
     const tools = el ? (window.__elements.toolList ? window.__elements.toolList() : []) : (window.__havoc && window.__havoc.toolList ? window.__havoc.toolList() : []);
     return { mode, w: innerWidth, h: innerHeight, tools };
   };
-  function hostReport() { try { fetch('api/havoc/remote/host', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(hostInfo()) }).catch(() => {}); } catch {} }
+  function hostReport() { if (!R.es || !running()) return; try { fetch('api/havoc/remote/host', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(hostInfo()) }).catch(() => {}); } catch {} }
   function ring(x, y, on) {
     if (!R.ring) { R.ring = document.createElement('div'); R.ring.style.cssText = 'position:fixed;z-index:2147483647;width:34px;height:34px;margin:-17px 0 0 -17px;border-radius:50%;border:2px solid rgba(255,255,255,.9);box-shadow:0 0 0 2px rgba(0,0,0,.35),0 0 18px rgba(120,170,255,.6);pointer-events:none;transition:opacity .25s,transform .12s'; document.documentElement.appendChild(R.ring); }
     R.ring.style.left = x + 'px'; R.ring.style.top = y + 'px'; R.ring.style.opacity = on ? '1' : '0'; R.ring.style.transform = on ? 'scale(1)' : 'scale(.6)';
@@ -113,7 +114,7 @@
     R.es.onopen = hostReport;
     R.es.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch { return; } hostMsg(m, api); };
   }
-  function hostOff() { if (R.es) { R.es.close(); R.es = null; } if (R.ring) R.ring.style.opacity = '0'; }
+  function hostOff() { clearTimeout(reportTimer); R.tgt = null; if (R.es) { R.es.close(); R.es = null; } if (R.ring) R.ring.style.opacity = '0'; }
 
   // phone side
   const post = b => fetch('api/havoc/remote', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }).catch(() => {});
@@ -173,16 +174,21 @@
       api.commands.add({ title: 'Havoc: wreck this page', icon: 'bomb', hint: '⇧H', run: api => unleash(api) });
       api.commands.add({ title: 'Havoc: control it from this phone', icon: 'smartphone', run: api => controller(api) });
       // the Mac listens for a phone while Havoc is open (either mode)
-      new MutationObserver(() => {
+      const epoch = ++setupEpoch;
+      if (observer) observer.disconnect();
+      clearInterval(discovery); clearTimeout(reportTimer);
+      observer = new MutationObserver(() => {
         const on = document.documentElement.classList.contains('havoc-open') && !document.getElementById('hv-remote') && !matchMedia('(hover: none) and (pointer: coarse)').matches;
-        if (on) { hostOn(api); setTimeout(hostReport, 300); } else if (!document.documentElement.classList.contains('havoc-open')) hostOff();
-      }).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+        if (on) { hostOn(api); clearTimeout(reportTimer); reportTimer = setTimeout(hostReport, 300); } else if (!document.documentElement.classList.contains('havoc-open')) hostOff();
+      });
+      observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
       // a phone: when Havoc opens on the Mac, offer to control it (once per opening)
       if (matchMedia('(hover: none) and (pointer: coarse)').matches && !api.system().demo) {
         let offered = false;
-        setInterval(async () => {
+        discovery = setInterval(async () => {
           if (document.hidden || document.getElementById('hv-remote')) return;
           try { const i = await (await fetch('api/havoc/remote', { cache: 'no-store' })).json();
+            if (epoch !== setupEpoch) return;
             if (i.open && !offered) { offered = true; window.CadenceIsland && window.CadenceIsland.show({ title: 'Havoc is open on your Mac', sub: 'Control it from here', ms: 9000, actions: [{ label: 'Control it', run: () => controller(api) }] }); }
             if (!i.open) offered = false;
           } catch {}

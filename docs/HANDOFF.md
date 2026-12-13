@@ -788,3 +788,7 @@ The user picked, for THING: the foil logo, a Foil theme, and holo in Havoc. (CRA
 - deploy.sh asks the Hub which version to run (`GET /api/app/update`) when `HUB_URL` and `HUB_KEY` are in `.env` and no
   `BRANCH` is passed: follow stable, go to/stay on a release tag, or stay put. Hub away: the last answer (`.hub-plan`),
   else stable. `HUB_URL` is the Hub's LAN address (`http://<NAS IP>:8686`), not hub.mackenzie.house.
+
+
+### Havoc next pass (2026-12-13)
+Preserve both engines and seven bosses. First pass deduplicates setup observers and discovery polling, guards stale discovery replies and remote reports, updates boss descriptions. Next: full plugin disable teardown, world preservation across modes and resize, shared controls, replay, portals and gravity zones, contraptions, terrestrial ecosystems, new bosses, autonomous Director and optional session-based multiplayer. Keep all play optional and reversible. Existing Havoc browser tests passed on the preceding commit; new changes need CI.
