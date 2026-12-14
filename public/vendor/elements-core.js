@@ -137,13 +137,17 @@ function ENGINE(env) {
     const d = leanDir();
     if (fall(i, m, x + d, y + 1)) return;
     if (fall(i, m, x - d, y + 1)) return;
+    // Prefer an open downhill route; a blocked random direction must not strand liquid.
+    let dir = d;
+    if (x + dir < 0 || x + dir >= W || grid[i + dir] !== E) dir = -dir;
     let ci = i, cx = x;
     for (let s = 0; s < spread; s++) {
-      const nx = cx + d;
+      const nx = cx + dir;
       if (nx < 0 || nx >= W) break;
       const j = y * W + nx;
       if (grid[j] !== E) break;
       swap(ci, j); ci = j; cx = nx;
+      if (fall(ci, m, cx, y + 1)) return;
     }
   }
   function rise(i, m, nx, ny) {
@@ -450,7 +454,7 @@ function ENGINE(env) {
               if (t < -3 && R() < 0.01) { const j = randN(x, y); if (j >= 0 && (grid[j] === ICE || grid[j] === SNOW)) { set(x, y, ICE); break; } }
               if (y > 0 && grid[i - W] === E && R() < 0.0004) { grid[i] = E; break; }
               if (opts.snowing && y > 0 && y < H - 1 && grid[i + W] === E && R() < 0.15 && hangsFromLights(x, y)) { set(x, y, ICE); break; }
-              liquid(i, x, y, m, 5); break;
+              liquid(i, x, y, m, 8); break;
             }
             case BULB: {
               const br = bulbs[life[i]] ? bulbs[life[i]].br : 0;
@@ -835,7 +839,7 @@ function ENGINE(env) {
       inR[i] = inG[i] = inB[i] = 0;
       outR[i] = Math.min(2, emR[i] + spR[i]); outG[i] = Math.min(2, emG[i] + spG[i]); outB[i] = Math.min(2, emB[i] + spB[i]);
     }
-    const D1 = 0.86, D2 = 0.81;
+    const D1 = 0.82, D2 = 0.75;
     const pull = (i, a, d) => {
       let v = outR[a] * d; if (v > inR[i]) inR[i] = v;
       v = outG[a] * d; if (v > inG[i]) inG[i] = v;
@@ -1367,8 +1371,8 @@ function ENGINE(env) {
               }
               case WATER: {
                 const d = Math.min(liq, 50) / 50, f = 1 - d * 0.62;
-                const sh = Math.sin(x * 0.33 + y * 0.45 + fc * 0.11) * 7 + ((shade[i] & 15) - 8);
-                r = (28 + sh * 0.4) * f; g = (100 + sh) * f; b = (210 + sh) * f + 10 * d;
+                const sh = Math.sin(x * 0.22 + y * 0.13 + fc * 0.07) * 4 + ((shade[i] & 15) - 8) * 0.45;
+                r = (24 + sh * 0.4) * f; g = (125 + sh) * f; b = (188 + sh) * f + 10 * d;
                 if (liq === 0) { r += 70; g += 80; b += 40; } else if (liq === 1) { r += 25; g += 30; b += 15; }
                 liq++; depth++; break;
               }
@@ -1542,7 +1546,7 @@ function ENGINE(env) {
     // light and shadow laid over the real page (one colour + alpha per 4×4 square)
     if (relight) for (let b = 0; b < HW * HH; b++) {
       const L = Math.max(inR[b], inG[b], inB[b]);
-      const sa = (1 - AMBL) * (1 - Math.min(1, L * 1.2)), ta = L > 0.01 ? Math.min(0.5, L * 0.4) : 0;
+      const sa = (1 - AMBL) * (1 - Math.min(1, L * 1.2)), ta = L > 0.025 ? 0.36 * (1 - Math.exp(-Math.max(0, L - 0.025) * 1.4)) : 0;
       const A = 1 - (1 - sa) * (1 - ta);
       if (A < 0.004) { ovb[b] = 0; continue; }
       const k = ta / A;
