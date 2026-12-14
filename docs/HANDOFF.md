@@ -796,3 +796,7 @@ Preserve both engines and seven bosses. First pass deduplicates setup observers 
 
 ### Havoc design north star (user, 2026-12-13)
 Prioritize believable physical interaction with the actual page over decorative effects or feature count. Magical tools may change physical rules, but their consequences should have coherent weight, momentum, friction, restitution, support, buoyancy and settling. Build on existing Matter.js and Elements coupling: cascading structural failures, material-specific responses, natural landing and piles, fluid/debris interaction, and visually delightful emergent chain reactions. Preserve reversibility, optional play, all existing tools and bosses. Evaluate actual page interactions and performance before claiming improvement; add deterministic regression scenarios for settling, collisions, support failure and restoration. Director and bosses should use the same physical world, not canned overlays. Prioritize this work before adding more tools.
+
+
+### Havoc visual direction (2026-12-14)
+User dislikes experimental rainbow holographic physical objects. Prioritize realistic pixel materials, believable motion and animation, and dynamic lighting inspired by Noita and Teardown. Physics pane tool now renders translucent glass rather than foil; retain internal tool ID for compatibility. Audit remaining holographic material separately. No browser validation yet.

@@ -27,7 +27,7 @@
     { id: 'vac',    key: 'v', name: 'Vacuum',     hint: 'Hold and drag: sucks up words, fire, water, sand, everything', color: '#9ad1ff' },
     { id: 'fan',    key: 'f', name: 'Fan',        hint: 'Press where the fan goes, drag to aim, hold to blow', color: '#b8f2e6' },
     // 2026-11-25 (user picked holo for Havoc): a pane of real foil (holospot, via plugins/foil.js) that shatters into shards
-    { id: 'holo',   key: 'p', name: 'Holo pane',  hint: 'Click to drop a pane of holo foil. Hit it hard (or blast it) and it shatters into glittering shards', color: '#c9a8ff' },
+    { id: 'holo',   key: 'p', name: 'Glass pane',  hint: 'Drop a glass pane. Hard impacts shatter it into physical shards', color: '#a6d7df' },
     { id: 'volcano', key: 'u', name: 'Volcano',   hint: 'Click: lava wells up from the bottom of the page and erupts', color: '#ff6b3d' },
   ];
   const ICONS = {
@@ -715,7 +715,6 @@
     window.CadenceFoil.sheet({ material: 'prism', lean: 14, size: 256 }).then(d => { if (!d) return; const im = new Image(); im.onload = () => { holoImg = im; }; im.src = d; }).catch(() => {});
   }
   function dropPane(x, y) {
-    holoSheet();
     const w = 150, h = 96, body = Bodies.rectangle(x, y, w, h, { chamfer: { radius: 7 }, restitution: 0.18, friction: 0.45, frictionAir: 0.006, density: 0.0016 });
     Composite.add(engine.world, body); panes.push({ body, w, h }); sfx.click();
   }
@@ -734,7 +733,7 @@
       Body.setAngularVelocity(sb, rand(-0.25, 0.25));
       Composite.add(engine.world, sb); shards.push({ body: sb, born: performance.now() });
     }
-    for (let k = 0; k < 46; k++) particles.push({ x: cx + rand(-pn.w / 2, pn.w / 2), y: cy + rand(-pn.h / 2, pn.h / 2), vx: rand(-3, 3), vy: rand(-4, 1), life: rand(0.4, 1.1), size: rand(0.8, 2.2), color: ['255,255,255', '255,170,230', '160,220,255', '200,255,190', '255,230,150'][k % 5] });
+    for (let k = 0; k < 46; k++) particles.push({ x: cx + rand(-pn.w / 2, pn.w / 2), y: cy + rand(-pn.h / 2, pn.h / 2), vx: rand(-3, 3), vy: rand(-4, 1), life: rand(0.4, 1.1), size: rand(0.8, 2.2), color: ['255,255,255', '210,235,240', '160,220,235', '190,215,225', '235,245,250'][k % 5] });
     noise(0.35, { freq: 5200, type: 'highpass', gain: 0.16, attack: 0.002 }); noise(0.6, { freq: 9000, type: 'highpass', gain: 0.06, attack: 0.02 });
     while (shards.length > 240) { const o = shards.shift(); Composite.remove(engine.world, o.body); }
   }
@@ -744,12 +743,13 @@
   }
   function drawHolo(c, now) {
     if (!panes.length && !shards.length) return;
-    const pat = holoImg ? c.createPattern(holoImg, 'repeat') : null;
     const paint = (body, big) => {
       const v = body.vertices; c.beginPath(); c.moveTo(v[0].x, v[0].y); for (let i = 1; i < v.length; i++) c.lineTo(v[i].x, v[i].y); c.closePath();
-      if (pat) { const p = body.position; pat.setTransform(new DOMMatrix().translate(p.x * 0.35 + body.angle * 140 + now * 0.012, p.y * 0.2 - body.angle * 60).scale(big ? 1.1 : 0.7)); c.fillStyle = pat; }
-      else { const g = c.createLinearGradient(body.bounds.min.x, body.bounds.min.y, body.bounds.max.x, body.bounds.max.y); ['#ffb3dc', '#ffe7a3', '#b5ffc4', '#a6e4ff', '#d0b3ff'].forEach((col, i, a) => g.addColorStop(((((i / (a.length - 1)) + now * 0.0002 + body.angle * 0.2) % 1) + 1) % 1, col)); c.fillStyle = g; }
-      c.globalAlpha = 0.94; c.fill(); c.globalAlpha = 1; c.lineWidth = 1; c.strokeStyle = 'rgba(255,255,255,.6)'; c.stroke();
+      const p = body.position, a = body.angle, w = Math.max(8, body.bounds.max.x-body.bounds.min.x);
+      const g = c.createLinearGradient(p.x-w*Math.cos(a)/2,p.y-w*Math.sin(a)/2,p.x+w*Math.cos(a)/2,p.y+w*Math.sin(a)/2);
+      g.addColorStop(0,'rgba(125,175,185,.18)'); g.addColorStop(.42,'rgba(190,220,225,.09)'); g.addColorStop(.49,'rgba(235,250,255,.36)'); g.addColorStop(.56,'rgba(170,205,215,.12)'); g.addColorStop(1,'rgba(75,125,145,.23)');
+      c.fillStyle=g; c.fill(); c.lineWidth=1; c.strokeStyle='rgba(185,222,230,.65)'; c.stroke();
+      for(let i=0;i<v.length;i++){const q=v[i], n=v[(i+1)%v.length], dx=n.x-q.x,dy=n.y-q.y, len=Math.hypot(dx,dy)||1; const light=Math.max(0,dx/len*.45-dy/len*.55); if(light>.12){c.beginPath();c.moveTo(q.x,q.y);c.lineTo(n.x,n.y);c.strokeStyle='rgba(245,252,255,'+(light*.85)+')';c.stroke();}}
     };
     c.save(); for (const pn of panes) paint(pn.body, true); for (const sh of shards) paint(sh.body, false); c.restore();
   }
