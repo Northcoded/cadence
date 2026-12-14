@@ -490,10 +490,15 @@ function ENGINE(env) {
               }
               if (R() < 0.35 && fall(i, m, x + d, y + 1)) break;
               if (fall(i, m, x, y + 1)) break;
-              if (R() < 0.25 && fall(i, m, x + d, y + 1)) break;
+              // Snow sloughs down either exposed slope, not just the windward side.
+              if (R() < 0.45 && fall(i, m, x + d, y + 1)) break;
+              if (R() < 0.35 && fall(i, m, x - d, y + 1)) break;
               if (life[i] === 1 && !opts.snowEverywhere && y > lightsBottom) { grid[i] = E; break; }
               const wy = wireY[x];
-              if (wy > 0 && y < wy && wy - y > (opts.snowEverywhere ? 9 : 5) && R() < 0.15) grid[i] = E;
+              if (wy > 0 && y < wy && wy - y > (opts.snowEverywhere ? 9 : 5) && R() < 0.15) {
+                // Shed excess snow down the sides instead of deleting it in the air.
+                if (!fall(i, m, x + d, y + 1)) fall(i, m, x - d, y + 1);
+              }
               break;
             }
             case ICE: {
@@ -1380,7 +1385,7 @@ function ENGINE(env) {
                 r = 228 + (s & 15) - 8; g = 234 + (s & 15) - 8; b = 245;
                 const above = y > 0 ? grid[i - W] : E;
                 if (above !== SNOW) { r += 18; g += 16; b += 10; }
-                if (s > 250 && R() < 0.5) { r = g = b = 255; }
+                if (s > 250 && above !== SNOW) { r = g = b = 255; }
                 const a = 1 - Math.min(depth, 30) / 30 * 0.22;
                 r *= a; g *= a * 1.01; b *= a * 1.04;
                 depth++; liq = 0; break;
@@ -1524,7 +1529,11 @@ function ENGINE(env) {
         if (m === PAGE && pristine[j] && opts.sharp) continue;
         const f = f0 * br, v = buf[j], a0 = v >>> 24;
         if (a0 === 0 || (m === E && !layer[j])) { const a = f * 190; if (a0 < a) buf[j] = rgba(cr, cg, cb, a); }
-        else buf[j] = rgba((v & 255) + cr * f * 0.65, ((v >> 8) & 255) + cg * f * 0.65, ((v >> 16) & 255) + cb * f * 0.65, a0);
+        else if (m === SNOW || m === ICE) {
+          // White snow needs coloured reflected light, not additive white clipping.
+          const k = f * 0.42;
+          buf[j] = rgba((v & 255) * (1-k) + cr*k, ((v >> 8) & 255) * (1-k) + cg*k, ((v >> 16) & 255) * (1-k) + cb*k, a0);
+        } else buf[j] = rgba((v & 255) + cr * f * 0.65, ((v >> 8) & 255) + cg * f * 0.65, ((v >> 16) & 255) + cb * f * 0.65, a0);
       }
     }
     // light and shadow laid over the real page (one colour + alpha per 4×4 square)

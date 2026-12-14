@@ -530,12 +530,12 @@
     const rnd = (a, b) => a + R() * (b - a);
     function sizeAir() { airCv.width = innerWidth * DPR; airCv.height = innerHeight * DPR; }
     function newFlake(anywhere) {
-      const z = R(), near = !AMBIENT && !reduced && z > 0.94, far = z < 0.22;   // the calm layer: plain flakes only (no blurry front ones, no crystals)
+      const z = R(), near = !reduced && z > (AMBIENT ? 0.98 : 0.94), far = z < 0.22;   // the calm layer: plain flakes only (no blurry front ones, no crystals)
       const r = far ? rnd(0.5, 1.1) : near ? rnd(5, 9) : rnd(1.1, 2.6);
       const crys = !AMBIENT && !far && !near && R() < 0.25;
       return { x: rnd(-40, innerWidth + 40), y: anywhere ? rnd(-60, innerHeight * 0.9) : rnd(-40, -8), r: crys ? r * 2.2 : r, near, far, crys, spr: (R() * 3) | 0,
         vx: 0, vy: 0, ph: R() * 6.28, sp: rnd(0.6, 1.6), rot: R() * 6.28, vr: rnd(-0.03, 0.03), o: far ? rnd(0.35, 0.6) : near ? rnd(0.25, 0.45) : rnd(0.7, 1),
-        pass: R() < (S.snowEverywhere ? 0.85 : 0.35) };
+        pass: R() < (S.snowEverywhere ? 0.55 : 0.35) };
     }
     function updateAir(dt) {
       const want = S.snowing && !S.paused ? (reduced ? 50 : (cfg.flakes || 170)) : 0;
