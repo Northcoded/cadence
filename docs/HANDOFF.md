@@ -800,3 +800,7 @@ Prioritize believable physical interaction with the actual page over decorative 
 
 ### Havoc visual direction (2026-12-14)
 User dislikes experimental rainbow holographic physical objects. Prioritize realistic pixel materials, believable motion and animation, and dynamic lighting inspired by Noita and Teardown. Physics pane tool now renders translucent glass rather than foil; retain internal tool ID for compatibility. Audit remaining holographic material separately. No browser validation yet.
+
+
+### Elements reaction refinement (2026-12-14)
+Preserve the existing Ember & Frost engine and its material interactions. User wants realistic pixel materials, emergent reactions, motion and lighting. This pass adds cold-surface steam condensation, local cooling during boiling and destination chunk wake on material swaps. Next: reaction regression tests, measured performance and visual tuning before broader thermal or rigid-body changes.

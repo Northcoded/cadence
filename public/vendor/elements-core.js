@@ -63,6 +63,8 @@ function ENGINE(env) {
     stamp[i] = stamp[j] = tick;
     pristine[i] = pristine[j] = 0;
     wakeAt(i);
+    // Cadence: moving material must also wake its destination across chunk boundaries.
+    wakeAt(j);
   }
   function randN(x, y) {
     const d = N8[(R() * 8) | 0], nx = x + d[0], ny = y + d[1];
@@ -526,7 +528,7 @@ function ENGINE(env) {
                 else if (t === ICE && R() < 0.05) set(nx, ny, WATER);
                 else if (t === SAND) melt(j, 12);
                 else if (t === SNOW && R() < 0.15) set(nx, ny, WATER);
-                else if (t === WATER && R() < (opts.compact ? 0.03 : 0.25)) { set(nx, ny, STEAM, rr(150, 250)); out = true; break; }   // ambient (compact): meltwater runs off instead of boiling
+                else if (t === WATER && R() < (opts.compact ? 0.03 : 0.25)) { set(nx, ny, STEAM, rr(150, 250)); heatTo(nx, ny, 100, 0.12); out = true; break; }   // ambient (compact): meltwater runs off instead of boiling
               }
               if (out) { set(x, y, STEAM, rr(60, 120)); break; }
               gasMove(i, x, y, m, 0.75);
@@ -557,7 +559,13 @@ function ENGINE(env) {
             case STEAM: {
               if (life[i] <= 1) { if (R() < 0.45) set(x, y, WATER); else grid[i] = E; break; }
               life[i]--;
-              if (tAt(x, y) < 15 && life[i] > 2) life[i]--;
+              const temp = tAt(x, y);
+              if (temp < 15 && life[i] > 2) life[i]--;
+              // Condense on cold solid surfaces; the resulting drop uses ordinary liquid physics.
+              if (temp < 25 && y > 0 && R() < 0.035) {
+                const ceiling = grid[i - W];
+                if (ceiling === GLASS || ceiling === STONE || ceiling === ICE || ceiling === PAGE || ceiling === WOOD) { set(x, y, WATER); break; }
+              }
               const j = randN(x, y);
               if (j >= 0 && (grid[j] === ICE || grid[j] === SNOW) && R() < 0.15) { set(x, y, WATER); break; }
               gasMove(i, x, y, m, 0.8);
@@ -609,7 +617,7 @@ function ENGINE(env) {
               for (let k2 = 0; k2 < 2; k2++) {
                 const j = randN(x, y); if (j < 0) continue;
                 const t = grid[j];
-                if (t === WATER) { setI(j, STEAM, rr(150, 250)); if (R() < 0.5) { set(x, y, STONE); cooled = true; break; } }
+                if (t === WATER) { setI(j, STEAM, rr(150, 250)); heatTo(j % W, (j / W) | 0, 100, 0.15); if (R() < 0.5) { set(x, y, STONE); cooled = true; break; } }
                 else if (t === SAND) melt(j, 25);
                 else if (t === SNOW) setI(j, R() < 0.5 ? STEAM : WATER, rr(100, 200));
                 else if (t === ICE && R() < 0.2) { setI(j, WATER); if (R() < 0.05) { set(x, y, STONE); cooled = true; break; } }
