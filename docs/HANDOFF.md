@@ -804,3 +804,7 @@ User dislikes experimental rainbow holographic physical objects. Prioritize real
 
 ### Elements reaction refinement (2026-12-14)
 Preserve the existing Ember & Frost engine and its material interactions. User wants realistic pixel materials, emergent reactions, motion and lighting. This pass adds cold-surface steam condensation, local cooling during boiling and destination chunk wake on material swaps. Next: reaction regression tests, measured performance and visual tuning before broader thermal or rigid-body changes.
+
+
+### Havoc 2.0 approved roadmap (2026-12-14)
+See docs/HAVOC-ROADMAP.md. Foundations and lighting first; preserve Elements and verify reactions before broader simulation changes. WebGPU is optional and experimental.
