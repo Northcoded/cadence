@@ -141,7 +141,9 @@ function ENGINE(env) {
     if (fall(i, m, x - d, y + 1)) return;
     // Prefer an open downhill route; a blocked random direction must not strand liquid.
     let dir = d;
-    if (x + dir < 0 || x + dir >= W || grid[i + dir] !== E) dir = -dir;
+    // Under tilt, do not undo the gravity bias by flowing uphill when blocked.
+    if (Math.abs(tl) <= 0.15 && (x + dir < 0 || x + dir >= W || grid[i + dir] !== E)) dir = -dir;
+    if (Math.abs(tl) > 0.15) dir = tl > 0 ? 1 : -1;
     let ci = i, cx = x;
     for (let s = 0; s < spread; s++) {
       const nx = cx + dir;
