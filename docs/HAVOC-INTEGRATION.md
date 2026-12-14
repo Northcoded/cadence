@@ -1,0 +1,3 @@
+# Shared Havoc
+
+Havoc engine source of truth is https://github.com/nickmackenzie1/havoc. Desk retains its host adapter and checked-in, immutable distribution copies for offline builds and existing deployments. Do not edit the five locked vendor files here. Update upstream, then run `npm run havoc:sync -- FULL_COMMIT_SHA`, review changes, bump Desk and run tests. CI verifies Git blob hashes before browser tests. No runtime network dependency. Existing ambient effects, tilt, remote and plugin settings remain Desk-specific. Do not remove distribution files: existing no-build deployments need them. Automated update PRs are proposed separately.
