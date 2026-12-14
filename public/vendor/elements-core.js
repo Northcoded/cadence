@@ -941,7 +941,10 @@ function ENGINE(env) {
         let n = 0; const xa = Math.round(s * segW), xb = Math.min(W, Math.round((s + 1) * segW));
         for (let x = xa; x < xb; x++) { const wy = wireY[x]; for (let y = Math.max(0, wy - 8); y < wy; y++) if (grid[y * W + x] === SNOW) n++; }
         const want = Math.min(5, Math.floor(n / 70));
-        if (Math.abs(want - sagExtra[s]) >= 1) { sagExtra[s] = want; changed = true; }
+        if (Math.abs(want - sagExtra[s]) >= 1) {
+          // A loaded cable bends gradually; unloading springs it back one cell at a time.
+          sagExtra[s] += Math.sign(want - sagExtra[s]); changed = true;
+        }
       }
       if (changed) { placeWire(); for (const b of bulbs) placeBulb(b); }
     }
@@ -1675,7 +1678,7 @@ function ENGINE(env) {
     const t2 = performance.now();
     stepMs = stepMs * 0.9 + (t1 - t0) * 0.1; renderMs = renderMs * 0.9 + (t2 - t1) * 0.1;
     let aw = 0; for (let c = 0; c < awake.length; c++) aw += awake[c];
-    const out = { t: 'frame', gen, quiet: aw === 0 && !parts.length && !sprites.length && !bulbs.length, bufs: b, flash: opts.reduced ? Math.min(flash, 0.25) : flash, shake: opts.reduced ? 0 : shake, wind, events, fire: fireCount, lightsBottom, W, H };
+    const out = { t: 'frame', gen, quiet: aw === 0 && !parts.length && !sprites.length && !bulbs.length, bufs: b, flash: opts.reduced ? Math.min(flash, 0.25) : flash, shake: opts.reduced ? 0 : shake, wind, events, fire: fireCount, lightsBottom, W, H, snowLights: opts.snowing ? bulbs.map(b => [b.cx, b.cy, b.col, b.br]) : [] };
     env.post(out, [b.buf, b.lbuf, b.ov, b.heat, b.solid]);
     flash *= 0.7; shake *= 0.85;
   }

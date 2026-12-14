@@ -570,10 +570,35 @@
       if (landed.length) q(['snow', ...landed]);
       if (!S.paused) while (flakes.length < want) flakes.push(newFlake(flakes.length < want * 0.3));
     }
+    // Cached coloured scattering sprites; no per-flake gradient allocations.
+    const snowGlow = new Map();
+    function glowSprite(col) {
+      const key = col.join(',');
+      if (!snowGlow.has(key)) snowGlow.set(key, sprite(32, (g, s) => {
+        const gr = g.createRadialGradient(s/2,s/2,0,s/2,s/2,s/2);
+        gr.addColorStop(0, `rgba(${key},0.95)`); gr.addColorStop(0.35, `rgba(${key},0.45)`); gr.addColorStop(1, `rgba(${key},0)`);
+        g.fillStyle = gr; g.fillRect(0,0,s,s);
+      }));
+      return snowGlow.get(key);
+    }
     function drawAir() {
       ax.setTransform(1, 0, 0, 1, 0, 0); ax.clearRect(0, 0, airCv.width, airCv.height);
       for (const f of flakes) {
         const X = f.x * DPR, Y = f.y * DPR;
+        // Scatter light from actual simulated bulbs, including their sway and twinkle.
+        if (!f.far && S.lights && lastFrame && lastFrame.snowLights && f.y < 220) {
+          let best = null, strength = 0;
+          for (const b of lastFrame.snowLights) {
+            const dx = f.x - b[0]*CELL, dy = f.y - b[1]*CELL;
+            const k = b[3] * Math.max(0, 1 - Math.hypot(dx,dy)/150);
+            if (k > strength) { strength = k; best = b; }
+          }
+          if (best && strength > 0.05) {
+            const sz = (f.r * 5 + 5)*DPR;
+            ax.globalAlpha = strength * f.o * 0.85;
+            ax.drawImage(glowSprite(best[2]), X-sz/2,Y-sz/2,sz,sz);
+          }
+        }
         ax.globalAlpha = f.o * (AMBIENT && lightPage ? 0.9 : 1);
         if (f.near) { const s = f.r * 2.6 * DPR; ax.drawImage(BOKEH, X - s / 2, Y - s / 2, s, s); continue; }
         if (f.crys) { const s = f.r * 2 * DPR; ax.setTransform(Math.cos(f.rot), Math.sin(f.rot), -Math.sin(f.rot), Math.cos(f.rot), X, Y); ax.drawImage(CRYS[f.spr], -s / 2, -s / 2, s, s); ax.setTransform(1, 0, 0, 1, 0, 0); continue; }
