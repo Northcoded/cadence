@@ -21,6 +21,7 @@
     description: 'Type "watch Dune" or "play Hades" in quick add: it lands in your Watch list with its poster or box art, year and runtime (from TMDB and TheGamesDB). A page of posters of what to watch next, and a shelf of everything you\'ve watched and played.',
     tagline: 'Films, shows and games to get to', color: '#7c3aed', icon: FILM,
     setup(api) {
+      api.context.add('media', (day, clientId) => clientId ? undefined : ({open:api.tasks.list(t=>!t.done && !!t.media).length}));
       const nas = () => api.system().mode === 'nas';
       const ic = n => api.ui.icon(n);
       const getJson = async u => { const r = await fetch(u); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status); return j; };

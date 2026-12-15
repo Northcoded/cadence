@@ -82,6 +82,7 @@
     id: 'momentum', name: 'Momentum', version: '1.0.0', settings: () => window.__momentum.openStats && window.__momentum.openStats(), icon: '<path d="M12 21v-9"/><path d="M12 12c0-4 3-7 8-7 0 5-3 7-8 7z"/><path d="M12 14.5c0-3-2-5-6-5 0 3 2 5 6 5z"/>', color: '#30a46c', category: 'Fun', tagline: 'XP, streaks & a growing garden',
     description: 'Gamified progress: XP, combos, crits and streaks, Borderlands-style damage numbers, achievements, and an ever-growing garden — every task you finish plants something.',
     setup(api) {
+      api.context.add('momentum', (day, clientId) => clientId ? undefined : ({streak: S().streak, xp: S().xp}));
       const S = () => Object.assign({ xp: 0, streak: 0, best: 0, lastDay: null, ach: {}, sound: true, log: [], awarded: {}, crits: 0, loot: 0 }, api.storage.get('state') || {});
       const put = st => api.storage.set('state', st);
       const today = () => api.util.todayKey();

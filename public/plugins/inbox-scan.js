@@ -52,6 +52,7 @@
     tagline: 'School and club emails, boiled down', color: '#2563eb',
     icon: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
     setup(api) {
+      api.context.add('inbox', (day, clientId) => clientId ? undefined : ({recentImports: (api.storage.get('hist') || []).length}));
       const hist = () => api.storage.get('hist') || [];
       function render(el, res, mail) {
         const area = api.clients.list().find(c => c.name.toLowerCase() === (res.cat === 'Sports' || res.cat === 'School' || res.cat === 'Programs' ? 'family' : res.cat.toLowerCase()));

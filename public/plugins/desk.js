@@ -25,6 +25,7 @@ Cadence.registerPlugin({
     // how it's doing against the SLA: ok / warn (past 75%) / breach. Waiting on customer and on hold pause the clock (shown, not judged).
     const sla = k => { if (!k || k.status === 'closed' || k.status === 'customer' || k.status === 'hold') return ''; const lim = opts().sla[k.pri || 'normal'] || 4, d = ageDays(k); return d >= lim ? 'breach' : d >= lim * .75 ? 'warn' : ''; };
     const link = k => k.url || (k.no && viaOf(k) === 'desk' && opts().link.includes('{n}') ? opts().link.replace('{n}', encodeURIComponent(k.no)) : '');
+    api.context.add('tickets', (day, clientId) => api.tasks.list(t => !t.done && t.ticket && (!clientId || t.clientId === clientId)).map(t => ({id:t.id,title:t.title,dueDate:t.dueDate})));
     const tickets = (f = () => true) => api.tasks.list(t => t.ticket && f(t));
     const label = k => k.no ? '#' + k.no : k.url ? 'Desk ticket' : 'Ticket';
 

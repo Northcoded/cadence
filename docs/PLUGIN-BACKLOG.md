@@ -42,3 +42,5 @@ Third pass: notification panel and service-worker listener cleanup, RSS scoped r
 ## Connected Desk milestone
 - Initial shared context provider API, client briefing and deterministic daily planning implemented.
 - Remaining: calendar/ticket/notes providers, Mailbox authenticated contract, household providers, cross-app discovery, opt-in automation with deduplication, shared personality events. Do not treat these as shipped. Visual overhaul after owner review.
+
+Connected providers added for calendar, support tickets, inbox import count, momentum and media count. These are local context adapters, not remote Mailbox/Request integrations. Household, automation and remote contracts remain pending.
