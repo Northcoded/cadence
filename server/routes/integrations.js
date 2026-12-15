@@ -9,6 +9,29 @@ const { readRecipe } = require('../services/recipes');
 
 // (req, res, { url, p, leaf }) → answers the request, or returns NEXT
 module.exports = async function integrationsRoutes(req, res, { url, p }) {
+  // Operator-configured fixed destinations only. No browser-supplied URL or credentials.
+  if (p === '/api/connected/apps' && req.method === 'GET') {
+    const read = async (base, endpoint, authorization) => {
+      if (!base) return { configured: false };
+      try {
+        const u = new URL(base);
+        if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password) throw Error('Invalid service URL');
+        const response = await fetch(new URL(endpoint, u), { redirect: 'error', signal: AbortSignal.timeout(5000), headers: authorization ? { Authorization: authorization } : {} });
+        if (!response.ok) return { configured: true, available: false };
+        // Read only a bounded response, even when the upstream omits Content-Length.
+        const reader = response.body.getReader(); let size = 0; const chunks = [];
+        try { for (;;) { const {done,value}=await reader.read(); if(done)break; size+=value.length; if(size>262144)throw Error('Response too large'); chunks.push(Buffer.from(value)); } }
+        finally { await reader.cancel().catch(()=>{}); }
+        return { configured: true, available: true, data: JSON.parse(Buffer.concat(chunks).toString('utf8')) };
+      } catch { return { configured: true, available: false }; }
+    };
+    const password = process.env.CONNECTED_MAILBOX_PASSWORD;
+    const [mail, request] = await Promise.all([
+      read(process.env.CONNECTED_MAILBOX_URL, '/api/todos', password ? 'Basic '+Buffer.from('desk:'+password).toString('base64') : undefined),
+      read(process.env.CONNECTED_REQUEST_URL, '/api/v1/health')
+    ]);
+    return send(res, 200, { mailbox: { configured:mail.configured, available:mail.available, open: Array.isArray(mail.data?.open) ? mail.data.open.length : null }, request: { configured:request.configured, available:request.available } });
+  }
   if (p === '/api/weather' || p === '/api/weather/geo') {
     // Open-Meteo: free, no API key. Cached 15 min per place.
     const geo = p.endsWith('/geo');
