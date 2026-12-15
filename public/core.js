@@ -2546,8 +2546,9 @@
     const match = x => !clientId || x.clientId === clientId;
     const open = tasks.filter(t => !t.done && match(t));
     const due = open.filter(t => t.dueDate && t.dueDate <= day).sort((a,b) => String(a.dueDate).localeCompare(String(b.dueDate)));
-    const next = open.filter(t => !t.dueDate || t.dueDate > day);
-    return { day, clientId, open, due, next, clients: clients.filter(c => !c.archived && (!clientId || c.id === clientId)), meetings: meetings.filter(match).slice().sort((a,b) => Number(b.start || 0)-Number(a.start || 0)).slice(0,10), completed: tasks.filter(t => t.done && match(t)).length };
+    const next = open.filter(t => !t.dueDate || t.dueDate > day).sort((a,b)=>String(a.dueDate || '9999').localeCompare(String(b.dueDate || '9999')));
+    const focus = [...due, ...next].slice(0,3);
+    return { day, clientId, open, due, next, focus, clients: clients.filter(c => !c.archived && (!clientId || c.id === clientId)), meetings: meetings.filter(match).slice().sort((a,b) => Number(b.start || 0)-Number(a.start || 0)).slice(0,10), completed: tasks.filter(t => t.done && match(t)).length };
   }
   const contextProviders = new Map();
   function deskContext(clientId = null) {

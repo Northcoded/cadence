@@ -28,9 +28,9 @@ module.exports = async function integrationsRoutes(req, res, { url, p }) {
     const password = process.env.CONNECTED_MAILBOX_PASSWORD;
     const [mail, request] = await Promise.all([
       read(process.env.CONNECTED_MAILBOX_URL, '/api/todos', password ? 'Basic '+Buffer.from('desk:'+password).toString('base64') : undefined),
-      read(process.env.CONNECTED_REQUEST_URL, '/api/v1/health')
+      read(process.env.CONNECTED_REQUEST_URL, '/api/v1/queue', process.env.CONNECTED_REQUEST_AUTHORIZATION)
     ]);
-    return send(res, 200, { mailbox: { configured:mail.configured, available:mail.available, open: Array.isArray(mail.data?.open) ? mail.data.open.length : null }, request: { configured:request.configured, available:request.available } });
+    return send(res, 200, { mailbox: { configured:mail.configured, available:mail.available, open: Array.isArray(mail.data?.open) ? mail.data.open.length : null, upcoming:Array.isArray(mail.data?.open)?mail.data.open.slice(0,12).map(x=>({title:String(x.title||'Item').slice(0,160),date:String(x.date||'').slice(0,10)})):[] }, request: { configured:request.configured, available:request.available, enabled:request.data?.enabled===true, counts:Object.fromEntries(Object.entries(request.data?.counts || {}).filter(([k,v])=>/^[a-z_]{1,40}$/.test(k)&&Number.isSafeInteger(v)&&v>=0).slice(0,30)) } });
   }
   if (p === '/api/weather' || p === '/api/weather/geo') {
     // Open-Meteo: free, no API key. Cached 15 min per place.

@@ -20,6 +20,7 @@ Cadence.registerPlugin({
        if(api.lifecycle.active()){if(!current.enabled)api.storage.set('daily',false);api.ui.toast(current.enabled?'Server daily planning disabled':'Server daily planning enabled for subscribed devices');}
      }catch{if(api.lifecycle.active())api.ui.toast('Could not update server reminder');}
    }});
+   api.commands.add({title:'Daily planning: server status',run:async()=>{try{const r=await api.lifecycle.fetch('api/push/daily-plan');if(!r.ok)throw Error();const d=await r.json();if(!api.lifecycle.active())return;api.ui.modal('Daily planning','<p>'+ (d.enabled?'Enabled':'Disabled')+'</p><p>Hour: '+api.ui.esc(d.hour)+'</p><p>Last delivery: '+api.ui.esc(d.lastDelivery||'None')+'</p>','');}catch{api.ui.toast('Server unavailable');}}});
    api.lifecycle.timeout(check,5000);
    api.lifecycle.interval(check,60000);
    api.lifecycle.listen(document,'visibilitychange',check);

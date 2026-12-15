@@ -78,7 +78,7 @@ async function dailyPlanTick() {
   const d=readPush();
   if(!d.cfg.dailyPlan || !d.subs.length || inQuiet(d.cfg.quiet)) return;
   const now=new Date(), day=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');
-  if(now.getHours()<8 || d.dailyPlanDay===day) return;
+  if(now.getHours()<(Number.isInteger(d.cfg.dailyPlanHour)?d.cfg.dailyPlanHour:8) || d.dailyPlanDay===day) return;
   const count=dailyPlanCount(allDocs(),day);
   if(!count)return;
   const result=await pushAll({title:'Your daily plan is ready',body:count+' commitments to review',tag:'daily-plan-'+day,url:'/#today'});

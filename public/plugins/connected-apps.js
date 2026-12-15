@@ -1,7 +1,7 @@
 /* Read-only operator-configured app connections. */
 Cadence.registerPlugin({
  id:'connected-apps',name:'Connected apps',category:'Productivity',version:'1.0.0',spaces:['life'],
- description:'Read-only Mailbox task counts and Request connectivity.',
+ description:'Read-only Mailbox commitments and Request queue status.',
  setup(api){
    let state=null,busy=false;
    async function refresh(){
