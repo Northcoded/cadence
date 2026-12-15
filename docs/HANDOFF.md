@@ -808,3 +808,7 @@ Preserve the existing Ember & Frost engine and its material interactions. User w
 
 ### Havoc 2.0 approved roadmap (2026-12-14)
 See docs/HAVOC-ROADMAP.md. Foundations and lighting first; preserve Elements and verify reactions before broader simulation changes. WebGPU is optional and experimental.
+
+
+## Plugin architecture review (2026-12-14)
+See [PLUGIN-BACKLOG.md](PLUGIN-BACKLOG.md). Owner requests nonvisual work before complete redesign. Next: scoped plugin lifecycle and regression tests; preserve features and existing data.

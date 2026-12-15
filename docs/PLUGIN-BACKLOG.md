@@ -1,0 +1,34 @@
+# Plugin architecture backlog
+
+Visual freeze: preserve all current themes and layouts until the owner initiates the redesign. No feature deletion or storage ID changes without approval.
+
+## P0 — Lifecycle
+- [ ] Inventory setup, teardown, timers, listeners, workers, observers and pending requests.
+- [ ] Add backwards-compatible scoped lifecycle API with cleanup, abort signals and generation guards.
+- [ ] Migrate music-link, calendar, notify, island and other persistent integrations first.
+- [ ] Test repeated enable/disable and Work/Life switches; verify no duplicate polling or stale callbacks.
+- [ ] Verify latest server lifecycle regression tests in CI.
+
+## P1 — Shared platform
+- [ ] Scheduler cancellation, atomic preferences, bounded caches, backup restore tests.
+- [ ] Treat account, datepick, accessibility, dashboard, island, notify, status and secure-phone as platform capabilities while retaining compatibility.
+- [ ] Shared references for links, weblinks and zoho-link; retain existing data.
+- [ ] Formalize Life Kit and shared service APIs.
+
+## P2 — Consulting
+- [ ] Connect calendar, calview, prep, importers, recap, chase, review, client-intel, templates, desk tickets and diagrams.
+- [ ] Investigate Zoho Desk API sync; retain manual fallback. Consolidate zoho-tags, zoho-status and reference adapters.
+- [ ] Preserve kanban and Harper; move invoice radar from fun-desk into consulting.
+
+## P3 — Life and integrations
+- [ ] Integrate Mailbox with inbox-scan; Request with watchlist; preserve music-link to CrateDigger.
+- [ ] Connect family-hub, home-life, homeowner, kids, kitchen, camping, home-bits and routines without duplicating records.
+- [ ] Preserve mindset done-list mode; share weather/outdoors context; modularize RSS; retain optional daily-bits and hockey.
+
+## P4 — Personality and future redesign
+- [ ] Preserve mural, intern, sheep, sand-jar; consolidate momentum, fun-desk and fun-games progress logic; reconsider haunted and urgency mechanics only with owner approval.
+- [ ] Keep Havoc external; integrate havoc-fight, christmas and typing-fx through shared engine where suitable.
+- [ ] Preserve all theme packs, brand, ambient and foil. Defer visual changes; later separate theme data and effect lifecycle.
+- [ ] Preserve dbview and jobs; improve diagnostics and administration.
+
+Review is feature-level, not exhaustive runtime verification. Direct main pushes, version bumps, green CI before stable promotion.
