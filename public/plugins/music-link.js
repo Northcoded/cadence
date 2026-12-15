@@ -7,18 +7,19 @@
   const E = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const url = () => location.protocol === 'https:' ? `https://${location.hostname}:8545/` : `http://${location.hostname}:8585/`;
   const open = () => window.open(url(), 'cratedigger');
-  let now = null, timer = 0;
+  let now = null;
   async function check(api) {
-    clearTimeout(timer);
+    const life = api.lifecycle;
+    if (!life.active()) return;
     if (document.visibilityState === 'visible' && api.system().mode === 'nas') {
-      try { const r = await fetch(url() + 'api/now', { credentials: 'include', cache: 'no-store' }); now = r.ok ? await r.json() : null; } catch { now = null; }
+      try { const r = await life.fetch(url() + 'api/now', { credentials: 'include', cache: 'no-store', signal: AbortSignal.timeout(10000) }); const data = r.ok ? await r.json() : null; if (!life.active()) return; now = data; } catch { if (!life.active()) return; now = null; }
       const I = window.CadenceIsland;
       if (I) {
         if (now && now.playing && (now.title || now.artist)) I.live('crate-now', { prio: 3, view: () => ({ html: `<span class="isl-ic">${api.ui.icon('audio-lines')}</span><span class="isl-t"><b>${E(now.title)}</b>${now.artist ? ` <span class="muted">${E(now.artist)}</span>` : ''}</span>`, minW: 190, onClick: open }) });
         else I.clear('crate-now');
       }
     }
-    timer = setTimeout(() => check(api), 20000);
+
   }
   Cadence.registerPlugin({
     id: 'music-link', name: 'Music (CRATE DIGGER)', version: '1.0.0', category: 'Media', spaces: ['work', 'life'],
@@ -33,8 +34,18 @@
           <style>.ml{max-width:560px}.ml p{margin:0 0 14px}.ml-now{display:flex;gap:8px;align-items:center;padding:10px 12px;border-radius:var(--r-m);background:var(--accent-soft)}</style>`;
       } });
       api.commands.add({ title: 'Open CRATE DIGGER (music)', icon: 'audio-lines', run: open });
-      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check(api); });
-      setTimeout(() => check(api), 3000);
+      const life = api.lifecycle;
+      let busy = false, cancel = () => {};
+      const poll = async () => {
+        if (!life.active() || busy) return;
+        cancel();
+        busy = true;
+        try { await check(api); }
+        finally { busy = false; if (life.active()) cancel = life.timeout(poll, 20000); }
+      };
+      life.cleanup(() => { now = null; window.CadenceIsland?.clear('crate-now'); });
+      life.listen(document, 'visibilitychange', () => { if (document.visibilityState === 'visible') poll(); });
+      cancel = life.timeout(poll, 3000);
     }
   });
 })();

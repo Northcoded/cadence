@@ -32,3 +32,5 @@ Visual freeze: preserve all current themes and layouts until the owner initiates
 - [ ] Preserve dbview and jobs; improve diagnostics and administration.
 
 Review is feature-level, not exhaustive runtime verification. Direct main pushes, version bumps, green CI before stable promotion.
+
+Lifecycle foundation and music-link migration implemented; remaining integrations and browser regression coverage pending.

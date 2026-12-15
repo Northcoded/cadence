@@ -154,3 +154,6 @@ element with `CadenceDiagrams.mount(el, mermaidSource, { title })`: it gets the 
 colours, and redraws when the theme changes. `expand(source, title)` opens one large. `noteHtml(text)` turns notes into
 light formatting with ```mermaid blocks; `timelineOf(client)`, `mapOf(client)` and `weekOf()` return Mermaid source
 built from your tasks.
+
+## Scoped lifecycle
+Setup can return a teardown function. `api.lifecycle` provides `cleanup`, `guard`, `timeout`, `interval`, `listen`, `own`, `fetch`, `signal` and `active()`. Scopes are disposed before registry rebuilds, including space switches; use active checks after awaits. Legacy global resources are not automatically tracked. Use the scoped API in setup, not settings callbacks for disabled plugins.

@@ -2492,9 +2492,56 @@
   // the Work space as it is now, for theme code that reads a setting or a plugin's data (read it, don't change it):
   // big spaces live in IndexedDB, so localStorage may hold only a marker
   window.CadenceWorkDoc = () => (SPACE === 'work' ? S : otherDoc());
+  // Each setup generation owns its resources. Legacy plugins may still use their own lifecycle.
+  const pluginScopes = new Map();
+  function createPluginScope() {
+    const controller = new AbortController(), cleanups = new Set();
+    const active = () => !controller.signal.aborted;
+    function cleanup(fn) {
+      if (!active()) { fn(); return () => {}; }
+      cleanups.add(fn);
+      return () => { if (cleanups.delete(fn)) fn(); };
+    }
+    const guard = fn => (...args) => { if (active()) return fn(...args); };
+    const api = Object.freeze({
+      signal: controller.signal, active, cleanup, guard,
+      timeout(fn, ms) {
+        if (!active()) return () => {};
+        let cancel;
+        const id = setTimeout(() => { cancel(); if (active()) fn(); }, ms);
+        cancel = cleanup(() => clearTimeout(id));
+        return cancel;
+      },
+      interval(fn, ms) {
+        if (!active()) return () => {};
+        const id = setInterval(guard(fn), ms);
+        return cleanup(() => clearInterval(id));
+      },
+      listen(target, event, fn, options) {
+        if (!active()) return () => {};
+        const wrapped = guard(fn);
+        target.addEventListener(event, wrapped, options);
+        return cleanup(() => target.removeEventListener(event, wrapped, options));
+      },
+      own(resource, dispose) { cleanup(() => dispose(resource)); return resource; },
+      fetch(url, options = {}) {
+        const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
+        return fetch(url, { ...options, signal });
+      }
+    });
+    return { api, dispose() {
+      if (!active()) return;
+      controller.abort();
+      for (const fn of [...cleanups].reverse()) {
+        if (!cleanups.delete(fn)) continue;
+        try { fn(); } catch (e) { console.error('Plugin cleanup failed', e); }
+      }
+    } };
+  }
   function makeApi(pid) {
     return Object.freeze({
       pluginId: pid,
+      lifecycle: pluginScopes.get(pid)?.api,
       tasks: {
         list: f => S.tasks.filter(f || (() => true)).map(clone),
         get: id => clone(S.tasks.find(t => t.id === id) || null),
@@ -2746,6 +2793,8 @@
     };
   })();
   function rebuildPlugins() {
+    for (const scope of [...pluginScopes.values()].reverse()) scope.dispose();
+    pluginScopes.clear();
     for (const k of [
       'commands',
       'searchers',
@@ -2770,9 +2819,13 @@
         continue;
       }
       if (!enabled(def.id)) continue;
+      const scope = createPluginScope();
+      pluginScopes.set(def.id, scope);
       try {
-        def.setup(makeApi(def.id));
+        const teardown = def.setup(makeApi(def.id));
+        if (typeof teardown === 'function') scope.api.cleanup(teardown);
       } catch (e) {
+        scope.dispose();
         console.error(`Plugin ${def.id} failed`, e);
         ErrLog.add(`Plugin ${def.id} failed to start: ${e.message}`, e.stack);
       }

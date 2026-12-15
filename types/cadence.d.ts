@@ -88,6 +88,7 @@ interface CadenceApiUtil {
 }
 interface CadenceApi {
   readonly pluginId: string;
+  readonly lifecycle: CadenceLifecycle;
   tasks: CadenceApiTasks;
   clients: CadenceApiClients;
   meetings: CadenceApiMeetings;
@@ -147,3 +148,15 @@ declare var claude: any;
 
 // idiomorph (vendor/idiomorph.min.js): redraws that change only what changed
 declare const Idiomorph: { morph(el: Element, html: string | Element, opts?: any): any };
+
+interface CadenceLifecycle {
+ readonly signal: AbortSignal;
+ active(): boolean;
+ cleanup(fn: () => void): () => void;
+ guard<T extends (...args: any[]) => any>(fn: T): T;
+ timeout(fn: () => void, ms: number): () => void;
+ interval(fn: () => void, ms: number): () => void;
+ listen(target: EventTarget, event: string, fn: (...args: any[]) => any, options?: boolean | AddEventListenerOptions): () => void;
+ own<T>(resource: T, dispose: (resource: T) => void): T;
+ fetch(url: RequestInfo | URL, options?: RequestInit): Promise<Response>;
+}
