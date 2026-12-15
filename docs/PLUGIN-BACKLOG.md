@@ -50,3 +50,5 @@ Household renewal and bill-count context plus opt-in local daily planning remind
 Read-only fixed-destination Mailbox count and Request health adapters added; deployment configuration and live validation required. No remote writes or authentication changes.
 
 Scheduler preference validation and atomic persistence; preserve manual run requests during active jobs. Connected Desk now displays app status and playback, calendar filters expired events. Full server-side personal automation and live integration testing remain outstanding.
+
+Opt-in server-wide daily planning push uses existing scheduler and push subscriptions, aggregate due counts only, after 8am server time, quiet hours respected. Delivery recorded after success; crash between delivery and persistence can repeat. Browser reminder disabled on enabling server mode on current space. Live delivery not verified.

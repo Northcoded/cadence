@@ -9,8 +9,13 @@ module.exports = async function pushRoutes(req, res, { p }) {
   if (p === '/api/push/config' && req.method === 'GET') { const d = readPush(); writePush(d); return send(res, 200, { cfg: d.cfg, devices: d.subs.map(s => ({ device: s.device, at: s.at, host: (() => { try { return new URL(s.endpoint).hostname; } catch { return ''; } })() })) }); }
   if (p === '/api/push/config' && req.method === 'PUT') {
     const b = JSON.parse(await readBody(req, 4096)), d = readPush(), ok = x => /^\d{1,2}:\d{2}$/.test(x || '');
-    d.cfg = { reminders: b.reminders !== false, quiet: b.quiet && ok(b.quiet.from) && ok(b.quiet.to) ? { from: b.quiet.from, to: b.quiet.to } : null };
+    d.cfg = { ...d.cfg, reminders: b.reminders !== false, quiet: b.quiet && ok(b.quiet.from) && ok(b.quiet.to) ? { from: b.quiet.from, to: b.quiet.to } : null };
     writePush(d); return send(res, 200, { ok: true, cfg: d.cfg });
+  }
+  if (p === '/api/push/daily-plan' && req.method === 'GET') return send(res,200,{enabled:!!readPush().cfg.dailyPlan});
+  if (p === '/api/push/daily-plan' && req.method === 'PUT') {
+    const b=JSON.parse(await readBody(req,1024)), d=readPush();
+    d.cfg.dailyPlan=b.enabled===true; writePush(d); return send(res,200,{enabled:d.cfg.dailyPlan});
   }
   if (p === '/api/push/subscribe' && req.method === 'POST') {
     const b = JSON.parse(await readBody(req, 8192)), sub = b.subscription || {};

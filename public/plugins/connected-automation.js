@@ -13,6 +13,13 @@ Cadence.registerPlugin({
      api.notify({title:'Your daily plan is ready',body:c.due.length+' commitments to review',route:'view-connected-desk'});
    };
    api.commands.add({title:'Toggle daily planning reminder',run:()=>{const on=!api.storage.get('daily');api.storage.set('daily',on);api.ui.toast(on?'Daily planning reminder enabled':'Daily planning reminder disabled');if(on)check();}});
+   api.commands.add({title:'Toggle server daily planning push',run:async()=>{
+     if(api.system().mode!=='nas'){api.ui.toast('Server connection required');return;}
+     try{const r=await api.lifecycle.fetch('api/push/daily-plan');if(!r.ok)throw Error();const current=await r.json();if(!api.lifecycle.active())return;
+       const next=await api.lifecycle.fetch('api/push/daily-plan',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:!current.enabled})});if(!next.ok)throw Error();
+       if(api.lifecycle.active()){if(!current.enabled)api.storage.set('daily',false);api.ui.toast(current.enabled?'Server daily planning disabled':'Server daily planning enabled for subscribed devices');}
+     }catch{if(api.lifecycle.active())api.ui.toast('Could not update server reminder');}
+   }});
    api.lifecycle.timeout(check,5000);
    api.lifecycle.interval(check,60000);
    api.lifecycle.listen(document,'visibilitychange',check);

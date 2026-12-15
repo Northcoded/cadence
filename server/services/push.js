@@ -24,7 +24,7 @@ function readPush() {
   d.subs = d.subs || []; d.sent = d.sent || {}; d.cfg = Object.assign({ quiet: null, reminders: true }, d.cfg || {});
   return d;
 }
-function writePush(d) { try { fs.writeFileSync(PUSH_FILE, JSON.stringify(d)); fs.chmodSync(PUSH_FILE, 0o600); } catch (e) { console.error('push save', e.message); } }
+function writePush(d) { try { const tmp=PUSH_FILE+'.tmp'; fs.writeFileSync(tmp, JSON.stringify(d), {mode:0o600}); fs.renameSync(tmp,PUSH_FILE); } catch (e) { console.error('push save', e.message); } }
 const hkdf = (salt, ikm, info, len) => { const prk = crypto.createHmac('sha256', salt).update(ikm).digest(); return crypto.createHmac('sha256', prk).update(Buffer.concat([info, Buffer.from([1])])).digest().subarray(0, len); };
 function encryptPush(sub, payload) {
   const uaPub = unb64u(sub.keys.p256dh), auth = unb64u(sub.keys.auth);
@@ -70,6 +70,21 @@ async function pushTick() {
   for (const [k, at] of Object.entries(d.sent)) if (now - at > 2 * 864e5) { delete d.sent[k]; changed = true; }
   if (changed) { const cur = readPush(); cur.sent = d.sent; writePush(cur); }
 }
+// Explicit server-wide opt-in. Send only aggregate counts, never task titles.
+function dailyPlanCount(docs, day) {
+  return docs.reduce((n,doc)=>n+(doc.tasks||[]).filter(t=>!t.done && typeof t.dueDate==='string' && t.dueDate<=day).length,0);
+}
+async function dailyPlanTick() {
+  const d=readPush();
+  if(!d.cfg.dailyPlan || !d.subs.length || inQuiet(d.cfg.quiet)) return;
+  const now=new Date(), day=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');
+  if(now.getHours()<8 || d.dailyPlanDay===day) return;
+  const count=dailyPlanCount(allDocs(),day);
+  if(!count)return;
+  const result=await pushAll({title:'Your daily plan is ready',body:count+' commitments to review',tag:'daily-plan-'+day,url:'/#today'});
+  if(result.sent){const cur=readPush();cur.dailyPlanDay=day;writePush(cur);}
+}
+require('../lib/scheduler').add('daily-plan', dailyPlanTick, {label:'Daily planning reminder',every:60000});
 require('../lib/scheduler').add('reminders', pushTick, { label: 'Reminders and notifications', every: 30000, retry: 30000 });
 
 module.exports = { PUSH_FILE, b64u, encryptPush, hkdf, inQuiet, pushAll, pushTick, readPush, sendPush, unb64u, vapidAuth, writePush, wxCache };
