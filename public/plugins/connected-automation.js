@@ -21,6 +21,12 @@ Cadence.registerPlugin({
      }catch{if(api.lifecycle.active())api.ui.toast('Could not update server reminder');}
    }});
    api.commands.add({title:'Daily planning: server status',run:async()=>{try{const r=await api.lifecycle.fetch('api/push/daily-plan');if(!r.ok)throw Error();const d=await r.json();if(!api.lifecycle.active())return;api.ui.modal('Daily planning','<p>'+ (d.enabled?'Enabled':'Disabled')+'</p><p>Hour: '+api.ui.esc(d.hour)+'</p><p>Last delivery: '+api.ui.esc(d.lastDelivery||'None')+'</p>','');}catch{api.ui.toast('Server unavailable');}}});
+   api.commands.add({title:'Daily planning: configure delivery',run:async()=>{
+     try{const r=await api.lifecycle.fetch('api/push/daily-plan');if(!r.ok)throw Error();const d=await r.json();if(!api.lifecycle.active())return;
+       api.ui.modal('Daily planning','<label>Server time <select id="connected-plan-hour" class="inp">'+Array.from({length:24},(_,h)=>'<option value="'+h+'" '+(h===d.hour?'selected':'')+'>'+String(h).padStart(2,'0')+':00</option>').join('')+'</select></label>','<button class="btn primary" id="connected-plan-save">Save</button>');
+       document.getElementById('connected-plan-save').onclick=async()=>{if(!api.lifecycle.active())return;try{const x=await api.lifecycle.fetch('api/push/daily-plan',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({hour:Number(document.getElementById('connected-plan-hour').value)})});if(!x.ok)throw Error();if(api.lifecycle.active()){api.ui.close();api.ui.toast('Delivery time saved');}}catch{if(api.lifecycle.active())api.ui.toast('Could not save delivery time');}};
+     }catch{if(api.lifecycle.active())api.ui.toast('Server unavailable');}
+   }});
    api.lifecycle.timeout(check,5000);
    api.lifecycle.interval(check,60000);
    api.lifecycle.listen(document,'visibilitychange',check);

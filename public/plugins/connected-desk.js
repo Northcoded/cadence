@@ -11,6 +11,7 @@ Cadence.registerPlugin({
       if (key === 'household:household' && value) return '<h3>Household</h3><p>'+E(value.bills)+' recurring bills</p>'+value.renewals.map(d=>'<p>'+E(d.kind || 'Renewal')+' · '+E(d.date)+'</p>').join('');
       if (key === 'connected-apps:apps' && value) return '<h3>Connected apps</h3>'+Object.entries(value).map(([name,x])=>'<p>'+E(name)+' · '+E(!x.configured?'Not configured':x.available?'Connected':'Unavailable')+(x.open!=null?' · '+E(x.open)+' open items':'')+'</p>'+ (x.upcoming||[]).map(t=>'<p>'+E(t.title)+' '+E(t.date)+'</p>').join('')+Object.entries(x.counts||{}).map(([k,n])=>'<p>'+E(k.replace(/_/g,' '))+' · '+E(n)+'</p>').join('')).join('');
       if (key === 'music-link:playback' && value?.playing) return '<h3>Music</h3><p>'+E(value.title)+' · '+E(value.artist)+'</p>';
+      if (key === 'intern:personality' && value) return '<h3>The intern</h3><p>'+E(value.name)+'</p>';
       if (key === 'momentum:momentum' && value) return '<h3>Momentum</h3><p>'+E(value.xp)+' XP · '+E(value.streak)+' day streak</p>';
       return '';
     }).join('');

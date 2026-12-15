@@ -54,3 +54,5 @@ Scheduler preference validation and atomic persistence; preserve manual run requ
 Opt-in server-wide daily planning push uses existing scheduler and push subscriptions, aggregate due counts only, after 8am server time, quiet hours respected. Delivery recorded after success; crash between delivery and persistence can repeat. Browser reminder disabled on enabling server mode on current space. Live delivery not verified.
 
 0.51 consolidation: bounded suggested focus, Mailbox item titles/dates and Request queue counts from verified API contracts, optional CONNECTED_REQUEST_AUTHORIZATION server credential, daily push hour and last delivery status, Momentum context presentation. Remote data is read-only; Mailbox titles are visible to authenticated Desk users. Full personality unification, generic automation rules and live deployment validation remain pending.
+
+0.51.1 adds shared Intern context and delivery-hour UI, plus focus regression coverage. Generic automation and personality lifecycle consolidation remain incomplete; visual work may proceed separately without deleting existing functionality.

@@ -14,6 +14,7 @@ Cadence.registerPlugin({
     document.getElementById('in-save').onclick = () => { api.storage.set('name', document.getElementById('in-name').value.trim().slice(0, 20) || 'Pixel'); api.storage.set('slow', +document.getElementById('in-slow').value); api.ui.close(); api.ui.refreshWidgets(); };
   },
   setup(api) {
+    api.context.add('personality',(day,clientId)=>clientId?undefined:{name:api.storage.get('name')||'Pixel'});
     const I = window.__intern = window.__intern || {};
     if (!document.getElementById('in-css')) {
       const st = document.createElement('style'); st.id = 'in-css';
