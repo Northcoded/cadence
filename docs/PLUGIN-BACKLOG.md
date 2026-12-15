@@ -38,3 +38,7 @@ Lifecycle foundation and music-link migration implemented; remaining integration
 Second migration: scoped background polling in weather, hockey, outdoors, Zoho status, calendar, system status and secure-phone. Partial migration only: remaining interactive callbacks, global state, notification/Island/RSS lifecycle and browser tests still pending.
 
 Third pass: notification panel and service-worker listener cleanup, RSS scoped requests/timers and same-key deduplication, Cadence.pluginDiagnostics() for scoped resource counts. Existing audio playback deliberately preserved across rebuilds. Island global lifecycle and remaining legacy plugins still pending; diagnostics do not count unscoped resources.
+
+## Connected Desk milestone
+- Initial shared context provider API, client briefing and deterministic daily planning implemented.
+- Remaining: calendar/ticket/notes providers, Mailbox authenticated contract, household providers, cross-app discovery, opt-in automation with deduplication, shared personality events. Do not treat these as shipped. Visual overhaul after owner review.

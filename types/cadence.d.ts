@@ -88,6 +88,7 @@ interface CadenceApiUtil {
 }
 interface CadenceApi {
   readonly pluginId: string;
+  context: { snapshot(clientId?: string | null): any; add(key: string, provider: (day: string, clientId: string | null) => any): void };
   readonly lifecycle: CadenceLifecycle;
   tasks: CadenceApiTasks;
   clients: CadenceApiClients;

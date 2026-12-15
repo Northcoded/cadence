@@ -1,0 +1,17 @@
+/* Connected Desk: existing records, no external AI or automatic writes. */
+Cadence.registerPlugin({
+  id: 'connected-desk', name: 'Connected Desk', category: 'Productivity', version: '1.0.0',
+  description: 'Daily planning, client briefings and shared context.',
+  setup(api) {
+    const E = api.ui.esc;
+    const rows = ts => ts.slice(0,12).map(t => api.ui.taskRow(t)).join('') || '<p class="muted">Nothing here yet.</p>';
+    function brief(clientId) {
+      const c = api.context.snapshot(clientId);
+      api.ui.modal(E(c.clients[0]?.name || 'Client') + ' briefing', '<h3>Ready to work on</h3>'+rows(c.due)+'<h3>Other open commitments</h3>'+rows(c.next)+'<h3>Recent meetings</h3>'+c.meetings.map(m=>'<p>'+E(m.title || m.name || (m.start ? new Date(m.start).toLocaleDateString() : 'Meeting'))+'</p>').join(''), '');
+    }
+    api.commands.add({title:'Connected Desk: daily plan',run:()=>api.ui.navigate('view-connected-desk')});
+    api.commands.add({title:'Connected Desk: client briefing',run:()=>{ const c=api.context.snapshot(); api.ui.modal('Choose a client',c.clients.map(x=>'<button class="btn" data-connected-client="'+E(x.id)+'">'+E(x.name)+'</button>').join(''),''); document.querySelectorAll('[data-connected-client]').forEach(el=>el.addEventListener('click',()=>brief(el.getAttribute('data-connected-client')))); }});
+    api.views.add({id:'connected-desk',title:'Connected Desk',icon:'list-todo',render(el){const c=api.context.snapshot();el.innerHTML='<h2>Daily plan</h2><h3>Ready to work on</h3>'+rows(c.due)+'<h3>Other commitments</h3>'+rows(c.next)+'<p class="muted">'+E(c.completed)+' completed tasks</p>'; }});
+    api.context.add('progress',()=>({completed:api.tasks.list(t=>t.done).length}));
+  }
+});

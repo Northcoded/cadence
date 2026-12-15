@@ -2541,9 +2541,32 @@
       }
     } };
   }
+  // Connected Desk: pure, deterministic planning over the current space's records.
+  function buildDeskContext(tasks, clients, meetings, day, clientId = null) {
+    const match = x => !clientId || x.clientId === clientId;
+    const open = tasks.filter(t => !t.done && match(t));
+    const due = open.filter(t => t.dueDate && t.dueDate <= day).sort((a,b) => String(a.dueDate).localeCompare(String(b.dueDate)));
+    const next = open.filter(t => !t.dueDate || t.dueDate > day);
+    return { day, clientId, open, due, next, clients: clients.filter(c => !c.archived && (!clientId || c.id === clientId)), meetings: meetings.filter(match).slice().sort((a,b) => Number(b.start || 0)-Number(a.start || 0)).slice(0,10), completed: tasks.filter(t => t.done && match(t)).length };
+  }
+  const contextProviders = new Map();
+  function deskContext(clientId = null) {
+    const base = buildDeskContext(clone(S.tasks), clone(S.clients), clone(S.meetings), todayKey(), clientId);
+    const sources = {};
+    for (const [key, provider] of contextProviders) {
+      try { const value = provider(base.day, clientId); if (value !== undefined) sources[key] = clone(value); }
+      catch (e) { console.warn('Context provider failed', key, e); }
+    }
+    return { ...base, sources };
+  }
   function makeApi(pid) {
     return Object.freeze({
       pluginId: pid,
+      context: { snapshot: deskContext, add(key, provider) {
+        const scope = pluginScopes.get(pid); if (!scope?.api.active()) return;
+        const id = pid + ':' + key; contextProviders.set(id, provider);
+        scope.api.cleanup(() => { if (contextProviders.get(id) === provider) contextProviders.delete(id); });
+      } },
       lifecycle: pluginScopes.get(pid)?.api,
       tasks: {
         list: f => S.tasks.filter(f || (() => true)).map(clone),
@@ -2813,7 +2836,8 @@
       'widgets',
       'chips',
       'cards',
-      'footer'
+      'footer',
+      'schedule'
     ])
       Reg[k] = [];
     for (const def of Reg.defs) {
