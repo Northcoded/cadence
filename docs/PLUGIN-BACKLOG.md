@@ -44,3 +44,5 @@ Third pass: notification panel and service-worker listener cleanup, RSS scoped r
 - Remaining: calendar/ticket/notes providers, Mailbox authenticated contract, household providers, cross-app discovery, opt-in automation with deduplication, shared personality events. Do not treat these as shipped. Visual overhaul after owner review.
 
 Connected providers added for calendar, support tickets, inbox import count, momentum and media count. These are local context adapters, not remote Mailbox/Request integrations. Household, automation and remote contracts remain pending.
+
+Household renewal and bill-count context plus opt-in local daily planning reminder implemented. Reminder is browser-only, not a server scheduler; cross-device deduplication not guaranteed. Remote app contracts and full personality consolidation remain pending.

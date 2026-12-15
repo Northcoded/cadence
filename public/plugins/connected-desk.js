@@ -8,6 +8,7 @@ Cadence.registerPlugin({
     const sources = c => Object.entries(c.sources).map(([key,value]) => {
       if (key === 'calendar:events' && Array.isArray(value)) return '<h3>Calendar</h3>'+value.slice(0,8).map(e=>'<p>'+E(e.title || 'Meeting')+' · '+E(new Date(e.start).toLocaleString())+'</p>').join('');
       if (key === 'desk:tickets' && Array.isArray(value)) return '<h3>Support tickets</h3>'+rows(value);
+      if (key === 'household:household' && value) return '<h3>Household</h3><p>'+E(value.bills)+' recurring bills</p>'+value.renewals.map(d=>'<p>'+E(d.kind || 'Renewal')+' · '+E(d.date)+'</p>').join('');
       return '';
     }).join('');
     function brief(clientId) {

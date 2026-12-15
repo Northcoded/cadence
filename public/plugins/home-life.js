@@ -88,6 +88,7 @@
     icon: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4M10 9H8M16 13H8M16 17H8"/>',
     setup(api) {
       const g = k => api.storage.get(k) || [], s = (k, v) => { api.storage.set(k, v); api.ui.refresh(); };
+      api.context.add('household', (day, clientId) => clientId ? undefined : ({renewals:g('docs').filter(d=>d.exp && d.exp>=day).map(d=>({date:d.exp,kind:d.kind})).sort((a,b)=>a.date.localeCompare(b.date)).slice(0,8), bills:g('bills').length}));
       const area = () => K.area(api, 'Money', '💰');
       function docs() {
         const d = g('docs').slice().sort((a, b) => (a.exp || '9').localeCompare(b.exp || '9'));
