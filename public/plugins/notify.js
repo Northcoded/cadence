@@ -48,7 +48,7 @@
       const remActs = item => [{ label: 'Done', run: () => { api.tasks.complete(item.taskId); markRead(item.id); } }, { label: 'Snooze 10m', run: () => { api.tasks.update(item.taskId, { remindMode: 'custom', remindAt: Date.now() + 600000 }); markRead(item.id); } }, { label: 'Dismiss', run: () => markRead(item.id) }];
       /* the centre: drops down from the Island */
       let panel = null;
-      const go = n => { if (n.taskId) { const t = api.tasks.get(n.taskId); if (t) { api.ui.navigate(t.clientId ? 'client-' + t.clientId : 'today'); setTimeout(() => api.ui.openTask(t.id), 80); return; } } if (n.route) api.ui.navigate(n.route); };
+      const go = n => { if (n.taskId) { const t = api.tasks.get(n.taskId); if (t) { api.ui.navigate(t.clientId ? 'client-' + t.clientId : 'today'); api.lifecycle.timeout(() => api.ui.openTask(t.id), 80); return; } } if (n.route) api.ui.navigate(n.route); };
       const ago = t => { const s = (Date.now() - t) / 1000; return s < 60 ? 'now' : s < 3600 ? Math.round(s / 60) + 'm' : s < 86400 ? Math.round(s / 3600) + 'h' : new Date(t).toLocaleDateString([], { month: 'short', day: 'numeric' }); };
       function center(btn) {
         if (panel) return close();
@@ -57,11 +57,12 @@
         panel.style.width = W + 'px';
         if (pill.closest && pill.closest('.isl.dock')) { panel.style.left = Math.min(innerWidth - W - 8, r.right + 10) + 'px'; panel.style.top = r.top + 'px'; }   // the Island in the sidebar: open beside it
         else { panel.style.left = Math.max(8, Math.min(innerWidth - W - 8, r.left + r.width / 2 - W / 2)) + 'px'; panel.style.top = (r.bottom + 8) + 'px'; }
-        draw(); if (unread()) setTimeout(() => { if (panel) { api.storage.set('items', list().map(n => ({ ...n, read: true }))); badge(); } }, 1500);
-        setTimeout(() => document.addEventListener('pointerdown', outside, true), 0);
+        draw(); if (unread()) api.lifecycle.timeout(() => { if (panel) { api.storage.set('items', list().map(n => ({ ...n, read: true }))); badge(); } }, 1500);
+        api.lifecycle.timeout(() => { if (panel) document.addEventListener('pointerdown', outside, true); }, 0);
       }
       const outside = e => { if (panel && !panel.contains(e.target) && !e.target.closest('.isl-pill')) close(); };
       function close() { panel && panel.remove(); panel = null; document.removeEventListener('pointerdown', outside, true); }
+      api.lifecycle.cleanup(close);
       function draw() {
         if (!panel) return; const l = list(), t0 = new Date().setHours(0, 0, 0, 0);
         const sec = (title, xs) => xs.length ? `<div class="nt-sec">${title}</div>` + xs.map(n => `<button class="nt-it ${n.read ? '' : 'new'}" data-id="${esc(n.id)}"><span class="nt-src">${esc(nameOf(n.pid))}</span><b>${esc(n.title)}</b>${n.body ? `<span class="nt-b">${esc(n.body)}</span>` : ''}<span class="nt-t">${ago(n.at)}</span>${n.kind === 'reminder' && n.taskId && api.tasks.get(n.taskId) && !api.tasks.get(n.taskId).done ? `<span class="nt-acts"><i data-ra="done">Done</i><i data-ra="snooze">Snooze 10m</i></span>` : ''}</button>`).join('') : '';
@@ -76,10 +77,10 @@
         // opening the centre marks things as seen (dots stay until you click or mark read)
       }
       // the Island is the notification surface: its pill shows the unread count and opens this centre
-      if (window.CadenceIsland) { window.CadenceIsland.panel(btn => center(btn)); setTimeout(badge, 0); }
+      if (window.CadenceIsland) { window.CadenceIsland.panel(api.lifecycle.guard(btn => center(btn))); api.lifecycle.timeout(badge, 0); api.lifecycle.cleanup(() => { window.CadenceIsland?.panel(null); window.CadenceIsland?.setBadge(0); }); }
       api.on('sync', () => badge());
       G.open = () => center(null);
-      api.commands.add({ title: 'Notifications', hint: 'History and settings', run: () => setTimeout(() => center(null), 50) });
+      api.commands.add({ title: 'Notifications', hint: 'History and settings', run: () => api.lifecycle.timeout(() => center(null), 50) });
       api.commands.add({ title: 'Notification settings…', run: () => G.settings() });
 
       /* push on this device */
@@ -99,7 +100,7 @@
       async function unsubscribe() { const r = await navigator.serviceWorker.getRegistration(); const sub = r && await r.pushManager.getSubscription(); if (sub) { await fetch('api/push/unsubscribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint: sub.endpoint }) }); await sub.unsubscribe(); } }
       async function subscribed() { try { const r = await navigator.serviceWorker.getRegistration(); return !!(r && await r.pushManager.getSubscription()); } catch (e) { return false; } }
       if (pushOK()) navigator.serviceWorker.getRegistration().then(r => r || null).catch(() => {});
-      if (!G.msg && 'serviceWorker' in navigator) { G.msg = true; navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.type === 'cadence-open') { const h = (e.data.url || '').split('#')[1]; if (h) location.hash = h; } }); }
+      if ('serviceWorker' in navigator) { api.lifecycle.listen(navigator.serviceWorker, 'message', e => { if (e.data && e.data.type === 'cadence-open') { const h = (e.data.url || '').split('#')[1]; if (h) location.hash = h; } }); }
 
       /* settings */
       G.settings = async () => {

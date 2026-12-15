@@ -36,3 +36,5 @@ Review is feature-level, not exhaustive runtime verification. Direct main pushes
 Lifecycle foundation and music-link migration implemented; remaining integrations and browser regression coverage pending.
 
 Second migration: scoped background polling in weather, hockey, outdoors, Zoho status, calendar, system status and secure-phone. Partial migration only: remaining interactive callbacks, global state, notification/Island/RSS lifecycle and browser tests still pending.
+
+Third pass: notification panel and service-worker listener cleanup, RSS scoped requests/timers and same-key deduplication, Cadence.pluginDiagnostics() for scoped resource counts. Existing audio playback deliberately preserved across rebuilds. Island global lifecycle and remaining legacy plugins still pending; diagnostics do not count unscoped resources.

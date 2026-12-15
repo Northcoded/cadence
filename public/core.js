@@ -2496,6 +2496,7 @@
   const pluginScopes = new Map();
   function createPluginScope() {
     const controller = new AbortController(), cleanups = new Set();
+    let requests = 0;
     const active = () => !controller.signal.aborted;
     function cleanup(fn) {
       if (!active()) { fn(); return () => {}; }
@@ -2505,6 +2506,7 @@
     const guard = fn => (...args) => { if (active()) return fn(...args); };
     const api = Object.freeze({
       signal: controller.signal, active, cleanup, guard,
+      stats: () => ({ active: active(), resources: cleanups.size, requests }),
       timeout(fn, ms) {
         if (!active()) return () => {};
         let cancel;
@@ -2526,7 +2528,8 @@
       own(resource, dispose) { cleanup(() => dispose(resource)); return resource; },
       fetch(url, options = {}) {
         const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
-        return fetch(url, { ...options, signal });
+        requests++;
+        return fetch(url, { ...options, signal }).finally(() => { requests--; });
       }
     });
     return { api, dispose() {
@@ -2923,6 +2926,7 @@
   window.Cadence = Object.freeze({
     version: (window.__cadenceBundle && window.__cadenceBundle.version) || 'dev',
     registerPlugin,
+    pluginDiagnostics: () => [...pluginScopes].map(([id, scope]) => ({ id, ...scope.api.stats() })),
     /* send a notification from anywhere: Cadence.notify({ title, body?, icon?, route?, taskId?, source? }) */
     notify: n => notify({ ...(n || {}), pid: (n && n.source) || 'external' })
   });

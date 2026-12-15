@@ -240,22 +240,30 @@
       // a feed this device showed before draws from its saved copy at once (2026-11-19), and the NAS's fresh copy
       // replaces it a moment later
       const savedKey = f => 'cadence.c.feed:' + f.url;
-      async function load(f, force) {
+      const pending = new Map();
+      function load(f, force) {
+        const key = f.url + ':' + !!force;
+        if (pending.has(key)) return pending.get(key);
+        const request = fetchFeed(f, force).finally(() => pending.delete(key));
+        pending.set(key, request); return request;
+      }
+      async function fetchFeed(f, force) {
         const c = G.cache[f.url]; if (c && !force && Date.now() - c.at < 15 * 60 * 1000) return view(f, c.data);
         if (!c && !force) { let saved = null; try { saved = JSON.parse(localStorage.getItem(savedKey(f)) || 'null'); } catch {}
           if (saved && saved.items) {
             G.cache[f.url] = { at: Date.now(), data: saved };
-            setTimeout(() => load(f, false).then(() => { api.ui.refreshWidgets && api.ui.refreshWidgets(); if (api.ui.currentRoute() === 'view-feeds') api.ui.refresh(); }, () => {}), 50);
+            api.lifecycle.timeout(() => load(f, false).then(() => { if (!api.lifecycle.active()) return; api.ui.refreshWidgets && api.ui.refreshWidgets(); if (api.ui.currentRoute() === 'view-feeds') api.ui.refresh(); }, () => {}), 50);
             G.cache[f.url].at = 0;   // so that call fetches
             return view(f, saved);
           } }
         // the NAS connection is confirmed a moment after startup — give it a few seconds
-        for (let i = 0; i < 20 && api.system().mode !== 'nas'; i++) await new Promise(r => setTimeout(r, 250));
+        for (let i = 0; i < 20 && api.lifecycle.active() && api.system().mode !== 'nas'; i++) await new Promise(r => setTimeout(r, 250));
         if (api.system().mode !== 'nas') throw new Error('Feeds are fetched by your NAS');
-        const r = await fetch('api/feed?url=' + encodeURIComponent(f.url) + (force ? '&refresh=1' : '') + (f.style === 'records' ? '&prices=1' : ''), { cache: 'no-store' });
-        const j = await r.json(); if (!r.ok) throw new Error(j.error || 'feed error');
+        if (!api.lifecycle.active()) throw new Error('Feed stopped');
+        const r = await api.lifecycle.fetch('api/feed?url=' + encodeURIComponent(f.url) + (force ? '&refresh=1' : '') + (f.style === 'records' ? '&prices=1' : ''), { cache: 'no-store' });
+        const j = await r.json(); if (!api.lifecycle.active()) throw new Error('Feed stopped'); if (!r.ok) throw new Error(j.error || 'feed error');
         // prices arrive a few at a time on first load: come back for the rest shortly
-        if (f.style === 'records' && j.items.some(it => !it.price) && !G['pr' + f.url]) { G['pr' + f.url] = 1; setTimeout(() => { G['pr' + f.url] = 0; delete G.cache[f.url]; api.ui.refreshWidgets && api.ui.refreshWidgets(); }, 45000); }
+        if (f.style === 'records' && j.items.some(it => !it.price) && !G['pr' + f.url]) { G['pr' + f.url] = 1; api.lifecycle.cleanup(() => { G['pr' + f.url] = 0; }); api.lifecycle.timeout(() => { G['pr' + f.url] = 0; delete G.cache[f.url]; api.ui.refreshWidgets && api.ui.refreshWidgets(); }, 45000); }
         G.cache[f.url] = { at: Date.now(), data: j };
         try { const t = JSON.stringify(j); if (t.length < 250000) localStorage.setItem(savedKey(f), t); } catch {}
         return view(f, j);
@@ -323,7 +331,7 @@
         const fresh = d.items.filter(it => it.date && t(it) > from && t(it) <= Date.now() + 864e5); if (!fresh.length) return;
         api.storage.set('told', { ...told, [f.id]: Math.max(...fresh.map(t)) });
         const p = parts(fresh[0], f);
-        setTimeout(() => api.island.show({ image: fresh[0].image ? `<img src="${E(fresh[0].image)}" alt="">` : '', icon: fresh[0].image ? '' : '◉', title: `${fresh.length} new at ${f.title || 'your feed'}`, sub: p.b ? `${p.a} — ${p.b}` : p.a, ms: 7000,
+        api.lifecycle.timeout(() => api.island.show({ image: fresh[0].image ? `<img src="${E(fresh[0].image)}" alt="">` : '', icon: fresh[0].image ? '' : '◉', title: `${fresh.length} new at ${f.title || 'your feed'}`, sub: p.b ? `${p.a} — ${p.b}` : p.a, ms: 7000,
           actions: [{ label: 'Timeline', run: () => openPanel(f) }, { label: 'Wall', run: () => api.ui.navigate('view-feeds') }] }), 9000);
       }
       /* podcast: episodes with a play button; one mini player for all of Cadence, remembers where you stopped */
@@ -356,7 +364,7 @@
         if ('mediaSession' in navigator) try { navigator.mediaSession.metadata = new MediaMetadata({ title: ep.title, artist: ep.show, artwork: ep.img ? [{ src: ep.img }] : [] }); } catch (e) {}
       }
       G.player = player;
-      if (!G.playBound) { G.playBound = true; document.addEventListener('click', e => { const b = e.target.closest('.rs-play'); if (!b) return; e.preventDefault(); G.player({ audio: b.dataset.audio, title: b.dataset.title, img: b.dataset.img, show: b.dataset.show }); }); }
+      { api.lifecycle.listen(document, 'click', e => { const b = e.target.closest('.rs-play'); if (!b) return; e.preventDefault(); G.player({ audio: b.dataset.audio, title: b.dataset.title, img: b.dataset.img, show: b.dataset.show }); }); }
       /* news: a lead story, then headlines with their publisher */
       const newsHtml = (items, data) => { const [lead, ...rest] = items; if (!lead) return '';
         const src = it => it.source || data.title || '';
@@ -397,7 +405,7 @@
           row.querySelector('.vin, .rs-cardmini') && row.firstElementChild.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); openPanel(f); });
           row.querySelector('.nxt').addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); i++; show(true); });
           load(f).then(d => { data = d; show(); announce(f, d); }).catch(err => { row.querySelector('.tx span').textContent = err.message; row.removeAttribute('href'); });
-          clearInterval(G['t' + f.id]); G['t' + f.id] = setInterval(() => { if (!row.isConnected) return clearInterval(G['t' + f.id]); if (!row.matches(':hover')) { i++; show(true); } }, 9000);
+          G['cancel' + f.id]?.(); const cancel = api.lifecycle.interval(() => { if (!row.isConnected) return cancel(); if (!row.matches(':hover')) { i++; show(true); } }, 9000); G['cancel' + f.id] = cancel;
         });
       }});
 

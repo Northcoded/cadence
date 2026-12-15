@@ -132,6 +132,7 @@ interface CadencePluginDef {
 }
 interface CadenceGlobal {
   readonly version: string;
+  pluginDiagnostics(): { id: string; active: boolean; resources: number; requests: number }[];
   registerPlugin(def: CadencePluginDef): void;
   notify(n: { title: string; [k: string]: any }): any;
 }
@@ -152,6 +153,7 @@ declare const Idiomorph: { morph(el: Element, html: string | Element, opts?: any
 interface CadenceLifecycle {
  readonly signal: AbortSignal;
  active(): boolean;
+ stats(): { active: boolean; resources: number; requests: number };
  cleanup(fn: () => void): () => void;
  guard<T extends (...args: any[]) => any>(fn: T): T;
  timeout(fn: () => void, ms: number): () => void;
