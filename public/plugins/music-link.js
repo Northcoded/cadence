@@ -34,6 +34,7 @@
           <style>.ml{max-width:560px}.ml p{margin:0 0 14px}.ml-now{display:flex;gap:8px;align-items:center;padding:10px 12px;border-radius:var(--r-m);background:var(--accent-soft)}</style>`;
       } });
       api.commands.add({ title: 'Open CRATE DIGGER (music)', icon: 'audio-lines', run: open });
+      api.context.add('playback', (day, clientId) => clientId || !now ? undefined : ({playing:!!now.playing,title:now.title,artist:now.artist}));
       const life = api.lifecycle;
       let busy = false, cancel = () => {};
       const poll = async () => {

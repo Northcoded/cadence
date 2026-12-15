@@ -48,3 +48,5 @@ Connected providers added for calendar, support tickets, inbox import count, mom
 Household renewal and bill-count context plus opt-in local daily planning reminder implemented. Reminder is browser-only, not a server scheduler; cross-device deduplication not guaranteed. Remote app contracts and full personality consolidation remain pending.
 
 Read-only fixed-destination Mailbox count and Request health adapters added; deployment configuration and live validation required. No remote writes or authentication changes.
+
+Scheduler preference validation and atomic persistence; preserve manual run requests during active jobs. Connected Desk now displays app status and playback, calendar filters expired events. Full server-side personal automation and live integration testing remain outstanding.

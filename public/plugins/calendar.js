@@ -88,7 +88,7 @@
         return G.events;
       }
       const enrich = ev => { const c = matchClient(ev); return { ...ev, client: c }; };
-      api.context.add('events', (day, clientId) => G.events.filter(e => !e.allDay && (!clientId || matchClient(e)?.id === clientId)).map(e => ({title:e.title,start:e.start,end:e.end})).slice(0,30));
+      api.context.add('events', (day, clientId) => G.events.filter(e => !e.allDay && e.end >= Date.now() && (!clientId || matchClient(e)?.id === clientId)).slice().sort((a,b)=>a.start-b.start).map(e => ({title:e.title,start:e.start,end:e.end})).slice(0,30));
       const todays = () => G.events.filter(e => !e.allDay && sameDay(e.start, Date.now())).map(enrich);
 
       /* ---------- actions ---------- */

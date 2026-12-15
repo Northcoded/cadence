@@ -28,8 +28,8 @@ let lastUse = 0, heavyNow = null, timer = null;
 const ROLE = process.env.CADENCE_PROC || (/music\.js$/.test((require.main && require.main.filename) || '') ? 'music' : 'app');
 const PREFS = () => require('path').join(process.env.DATA_DIR || '/data', `jobs-${ROLE}.json`);
 let prefs = null;
-const loadPrefs = () => { if (!prefs) { try { prefs = JSON.parse(require('fs').readFileSync(PREFS(), 'utf8')); } catch { prefs = {}; } prefs.paused = prefs.paused || []; prefs.every = prefs.every || {}; } return prefs; };
-const savePrefs = () => { try { require('fs').writeFileSync(PREFS(), JSON.stringify(prefs, null, 1)); } catch (e) { console.error('jobs: could not save choices:', e.message); } };
+const loadPrefs = () => { if (!prefs) { try { prefs = JSON.parse(require('fs').readFileSync(PREFS(), 'utf8')); } catch { prefs = {}; } if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) prefs = {}; prefs.paused = Array.isArray(prefs.paused) ? prefs.paused.filter(x => typeof x === 'string') : []; prefs.every = prefs.every && typeof prefs.every === 'object' && !Array.isArray(prefs.every) ? prefs.every : {}; } return prefs; };
+const savePrefs = () => { try { const fs = require('fs'), tmp = PREFS() + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(prefs, null, 1), {mode:0o600}); fs.renameSync(tmp, PREFS()); } catch (e) { console.error('jobs: could not save choices:', e.message); } };
 
 const touch = () => { lastUse = Date.now(); };
 const inUse = () => Date.now() - lastUse < QUIET_MS;
@@ -42,7 +42,7 @@ function add(name, fn, o = {}) {
     base: o.every ?? 3600e3, paused: false, force: false, history: [] };
   const pf = loadPrefs();
   if (pf.paused.includes(name)) j.paused = true;
-  if (pf.every[name] && typeof j.base === 'number' && j.base >= 60e3) { j.every = pf.every[name]; j.next = Math.min(j.next, Date.now() + j.every); }
+  if (Number.isFinite(pf.every[name]) && pf.every[name] >= 60e3 && pf.every[name] <= 30 * 86400e3 && typeof j.base === 'number' && j.base >= 60e3) { j.every = pf.every[name]; j.next = Math.min(j.next, Date.now() + j.every); }
   jobs.set(name, j);
   if (!timer) { timer = setInterval(tick, TICK); timer.unref(); }
   return j;
@@ -76,6 +76,7 @@ function run(j) {
     console.error(`job ${j.label}: ${j.last.error}`);
     if (j.fails % 5 === 1) try { require('./problems').record('error', `Background job "${j.label}" failed: ${j.last.error}`, { stack: e && e.stack }); } catch {}
   }).finally(() => {
+    if (j.force && !j.paused) { j.next = Date.now(); j.stopped = false; }
     j.running = false; if (heavyNow === j) heavyNow = null;
     // something asked to go again sooner than the next tick (or another heavy job was waiting): look now
     const wait = Math.max(0, Math.min(j.next - Date.now(), TICK));
