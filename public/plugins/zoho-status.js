@@ -45,19 +45,20 @@ Cadence.registerPlugin({
       return (feed.items || []).map(it => { const t = it.title || ''; const i = t.lastIndexOf(' - '); const name = clean(i > 0 ? t.slice(0, i) : t), status = i > 0 ? t.slice(i + 3) : 'Unknown'; return { name, status, level: level(status), link: it.link }; })
         .filter((x, i, a) => x.name && a.findIndex(y => y.name === x.name) === i).sort((a, b) => a.name.localeCompare(b.name));
     }
+    let busy = null;
     function load(force) {
       if (!force && Date.now() - Z.at < 4 * 60e3 && Z.items.length) return Promise.resolve();
-      if (Z.busy && !force) return Z.busy;                       // setup can run twice at boot: share one request
-      return (Z.busy = fetchNow(force).finally(() => { Z.busy = null; }));
+      if (busy) return busy;                       // setup can run twice at boot: share one request
+      return (busy = fetchNow(force).finally(() => { busy = null; }));
     }
     async function fetchNow(force) {
       try {
-        const r = await fetch(`api/feed?ttl=3&url=${encodeURIComponent(opts().url)}${force ? '&refresh=1' : ''}`, { cache: 'no-store' });
-        const j = await r.json(); if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
+        const r = await api.lifecycle.fetch(`api/feed?ttl=3&url=${encodeURIComponent(opts().url)}${force ? '&refresh=1' : ''}`, { cache: 'no-store' });
+        const j = await r.json(); if (!api.lifecycle.active()) return; if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
         const prev = new Map(Z.items.map(x => [x.name, x.level]));
         Z.items = parse(j); Z.at = Date.now(); Z.err = '';
         changes(prev);
-      } catch (e) { Z.err = e.message; }
+      } catch (e) { if (!api.lifecycle.active()) return; Z.err = e.message; }
       api.ui.refreshWidgets();
     }
     // Island alerts when a watched service changes state (not on the first load)
@@ -124,7 +125,7 @@ Cadence.registerPlugin({
       };
     }
     Z.settings = settings;
-    clearInterval(Z.timer); Z.timer = setInterval(() => { if (!document.hidden && api.plugins.enabled('zoho-status')) load(); }, 5 * 60e3);
+    api.lifecycle.interval(() => { if (!document.hidden && api.plugins.enabled('zoho-status')) load(); }, 5 * 60e3);
     load();
   }
 });

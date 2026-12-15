@@ -29,7 +29,7 @@
         const p = place();
         // this device's last copy for the same place straight away (2026-11-19), the NAS's when it lands
         if (!G.d) { try { const c = JSON.parse(localStorage.getItem('cadence.c.outdoors') || 'null'); if (c && c.k === `${p.lat},${p.lon}`) G.d = c.d; } catch {} }
-        G.busy = fetch(`api/daily/outdoors?lat=${p.lat}&lon=${p.lon}`).then(r => r.ok ? r.json() : null).then(d => { if (d) { G.d = d; G.at = Date.now(); try { localStorage.setItem('cadence.c.outdoors', JSON.stringify({ k: `${p.lat},${p.lon}`, d })); } catch {} } return d; }).catch(() => null).finally(() => { G.busy = null; api.ui.refreshWidgets && api.ui.refreshWidgets(); });
+        G.busy = api.lifecycle.fetch(`api/daily/outdoors?lat=${p.lat}&lon=${p.lon}`).then(r => r.ok ? r.json() : null).then(d => { if (api.lifecycle.active() && d) { G.d = d; G.at = Date.now(); try { localStorage.setItem('cadence.c.outdoors', JSON.stringify({ k: `${p.lat},${p.lon}`, d })); } catch {} } return d; }).catch(() => null).finally(() => { G.busy = null; if (api.lifecycle.active()) api.ui.refreshWidgets && api.ui.refreshWidgets(); });
         return G.busy;
       };
       const visiblePasses = d => (d && d.iss && Array.isArray(d.iss) ? d.iss.filter(x => x.visible && Date.parse(x.end) > Date.now()) : []);
@@ -76,9 +76,9 @@
         if (c.iss && p && seen.iss !== p.start) {
           seen.iss = p.start; api.island.notify({ icon: 'satellite', title: `The space station passes over at ${time(p.start)}`, sub: `Look ${p.from}: it rises to ${p.maxEl}° and looks like a bright, steady star moving across the sky.` });
         }
-        api.storage.set('seen', seen);
+        if (api.lifecycle.active()) api.storage.set('seen', seen);
       };
-      const t = setInterval(tick, 3 * 60e3); setTimeout(tick, 15000);
+      api.lifecycle.interval(tick, 3 * 60e3); api.lifecycle.timeout(tick, 15000);
 
       const css = document.createElement('style');
       css.textContent = `.od-l{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:6px}
@@ -87,7 +87,7 @@
         .od-p{list-style:none;padding:0;margin:6px 0;display:flex;flex-direction:column;gap:4px} .od-p li{display:grid;grid-template-columns:150px 1fr auto;gap:10px;font-size:13px;padding:4px 6px;border-radius:var(--r-s)}
         .od-p li.on{background:var(--accent-soft)} .od-c{display:flex;gap:8px;align-items:center;font-size:13px;margin:4px 0} .od-src{font-size:12px;margin-top:12px}`;
       document.head.appendChild(css);
-      return () => { clearInterval(t); css.remove(); };
+      return () => css.remove();
     },
   });
 })();

@@ -28,8 +28,9 @@
       api.commands.add({ title: 'Set up the secure address on this phone', icon: 'shield', run: api => guide(api) });
       if (!phone() || window.isSecureContext || api.system().demo) return;
       const day = new Date().toISOString().slice(0, 10);
-      try { if (localStorage.getItem(KEY) === day) return; localStorage.setItem(KEY, day); } catch {}
-      setTimeout(() => {
+      try { if (localStorage.getItem(KEY) === day) return;  } catch {}
+      api.lifecycle.timeout(() => {
+        try { localStorage.setItem(KEY, day); } catch {}
         const o = { title: 'Use the secure address on this phone', sub: 'For offline use, notifications and Tilt', ms: 9000, actions: [{ label: 'Show me', run: () => guide(api) }] };
         if (window.CadenceIsland) window.CadenceIsland.show(o); else api.ui.toast(o.title);
       }, 12000);

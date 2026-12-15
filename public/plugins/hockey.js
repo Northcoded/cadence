@@ -43,17 +43,19 @@
   }
 
   async function tick(api) {
-    clearTimeout(H.t);
+    H.cancel?.();
+    if (!api.lifecycle.active()) return;
     const c = cfg();
     if (!c.on) { if (window.CadenceIsland) window.CadenceIsland.clear('hockey'); return; }
     let d = null;
-    try { const r = await fetch('api/nhl?team=' + encodeURIComponent(c.team), { cache: 'no-store' }); if (r.ok) d = await r.json(); } catch {}
+    try { const r = await api.lifecycle.fetch('api/nhl?team=' + encodeURIComponent(c.team), { cache: 'no-store' }); if (r.ok) d = await r.json(); } catch {}
+    if (!api.lifecycle.active()) return;
     const g = d && d.game, I = window.CadenceIsland;
     if (I && g && (g.state === 'live' || g.state === 'pre')) I.live('hockey', { prio: 4, view: () => pill(g) });
     else if (I) I.clear('hockey');
     if (g) seen(api, g, c);
     H.last = d;
-    H.t = setTimeout(() => tick(api), Math.max(15, (d && d.poll) || 600) * 1000);
+    H.cancel = api.lifecycle.timeout(() => tick(api), Math.max(15, (d && d.poll) || 600) * 1000);
   }
   // goals and the final whistle, once each (remembered per game, so a reload doesn't sound the horn again)
   function seen(api, g, c) {
@@ -99,6 +101,7 @@
     description: 'While your NHL team plays (the Leafs to start), the Island shows the score and the clock. A goal for your team lifts the Island with a short horn made in the browser. Off until you switch it on.',
     settings,
     setup(api) {
+      api.lifecycle.cleanup(() => window.CadenceIsland?.clear('hockey'));
       H.api = api;
       api.on('meeting:start', () => { H.meeting = true; });
       api.on('meeting:end', () => { H.meeting = false; });

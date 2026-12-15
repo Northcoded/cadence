@@ -23,7 +23,7 @@
         const o = opts(); if (!o.place || api.system().mode !== 'nas') return null;
         if (!force && G.data && Date.now() - G.at < 15 * 60e3 && G.key === o.place.lat + ',' + o.place.lon + o.units) return G.data;
         if (busy) return busy;
-        busy = fetch(`api/weather?lat=${o.place.lat}&lon=${o.place.lon}&units=${o.units}`).then(r => r.ok ? r.json() : null).then(d => { if (d && d.current) { G.data = d; G.at = Date.now(); G.key = o.place.lat + ',' + o.place.lon + o.units; api.ui.refreshWidgets && api.ui.refreshWidgets(); api.ui.refreshSide && api.ui.refreshSide(); paintToday(); onPage(); } return d; }).catch(() => null).finally(() => { busy = null; });
+        busy = api.lifecycle.fetch(`api/weather?lat=${o.place.lat}&lon=${o.place.lon}&units=${o.units}`).then(r => r.ok ? r.json() : null).then(d => { if (api.lifecycle.active() && d && d.current) { G.data = d; G.at = Date.now(); G.key = o.place.lat + ',' + o.place.lon + o.units; api.ui.refreshWidgets && api.ui.refreshWidgets(); api.ui.refreshSide && api.ui.refreshSide(); paintToday(); onPage(); } return d; }).catch(() => null).finally(() => { busy = null; });
         return busy;
       }
       window.CadenceWeather = { get: () => load(false), wmo: WMO, place: () => opts().place };
@@ -95,8 +95,8 @@
       api.sidebar.add({ id: 'weather', slot: 'top', order: 14, title: 'Weather', render: sidebar });
       api.widgets.add({ id: 'forecast', title: 'Weather', icon: 'cloud-sun', size: 'm', description: 'Now and the next 7 days for your town.', render: widget });
       api.commands.add({ title: 'Weather', hint: 'Forecast for your town', run: () => G.data ? G.detail() : G.settings() });
-      api.on('render', () => setTimeout(paintToday, 0));
-      clearInterval(G.iv); G.iv = setInterval(() => load(true), 20 * 60e3);
+      api.on('render', () => api.lifecycle.timeout(paintToday, 0));
+      api.lifecycle.interval(() => load(true), 20 * 60e3);
       load();
 
       if (!document.getElementById('wx-css')) {

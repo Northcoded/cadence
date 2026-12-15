@@ -86,10 +86,10 @@
         try { const r = await fetch('api/health', { cache: 'no-store' }); const j = await r.json(); const ms = Math.round(performance.now() - t0); G.health = j; checkBuild(j); G.pingMs = ms; G.lat.push(ms); if (G.lat.length > 24) G.lat.shift(); paint(true); return j; }
         catch (e) { G.pingMs = null; phase = 'error'; log('NAS unreachable', 'err'); paint(); return null; }
       }
-      clearInterval(G.pingT); G.pingT = setInterval(ping, 20000);
+      api.lifecycle.interval(ping, 20000);
 
       /* ------------ status lives in the footer's sync line: hover for details, click for the panel */
-      if (!G.clickBound) { G.clickBound = true; document.addEventListener('click', e => { if (e.target.closest('#sync') && G.open) G.open(); }); }
+      api.lifecycle.listen(document, 'click', e => { if (e.target.closest('#sync') && G.open) G.open(); });
       api.on('render:side', () => paint());
       function paint(pinged) {
         const el = document.getElementById('sync'); if (!el) return;
@@ -100,7 +100,7 @@
         el.innerHTML = `<i class="${pinged && state === 'ok' ? 'ping' : ''}"></i><span>${label}</span>${nas && ms != null && state === 'ok' ? `<span class="ms">${ms} ms</span>` : ''}`;
         el.title = `${nas ? 'NAS' : sys.mode} · ${ms != null ? ms + ' ms' : '—'}\nLast sync: ${fmtAgo(sys.lastSyncAt)}\nAI: ${sys.ai ? ((G.health && G.health.model) || 'ready') : 'off'}\nClick for system details`;
       }
-      clearInterval(G.paintT); G.paintT = setInterval(() => paint(), 5000);
+      api.lifecycle.interval(() => paint(), 5000);
 
       /* ------------ details panel */
       async function openPanel() {

@@ -34,3 +34,5 @@ Visual freeze: preserve all current themes and layouts until the owner initiates
 Review is feature-level, not exhaustive runtime verification. Direct main pushes, version bumps, green CI before stable promotion.
 
 Lifecycle foundation and music-link migration implemented; remaining integrations and browser regression coverage pending.
+
+Second migration: scoped background polling in weather, hockey, outdoors, Zoho status, calendar, system status and secure-phone. Partial migration only: remaining interactive callbacks, global state, notification/Island/RSS lifecycle and browser tests still pending.

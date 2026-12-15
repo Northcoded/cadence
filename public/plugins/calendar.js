@@ -75,13 +75,16 @@
         return ev.sort((a, b) => a.start - b.start);
       }
       async function load(force) {
+        if (!api.lifecycle.active()) return [];
         if (opts().sample) { G.events = sampleEvents(); G.at = Date.now(); G.errors = []; return G.events; }
-        if (api.system().mode !== 'nas') { for (let i = 0; i < 20 && api.system().mode !== 'nas'; i++) await new Promise(r => setTimeout(r, 250)); }
+        if (api.system().mode !== 'nas') { for (let i = 0; i < 20 && api.lifecycle.active() && api.system().mode !== 'nas'; i++) await new Promise(r => setTimeout(r, 250)); }
+        if (!api.lifecycle.active()) return [];
         if (api.system().mode !== 'nas') { G.events = []; G.errors = []; return []; }
         try {
-          const r = await fetch('api/calendar/events?days=14' + (force ? '&refresh=1' : ''), { cache: 'no-store' }); const j = await r.json();
+          const r = await api.lifecycle.fetch('api/calendar/events?days=14' + (force ? '&refresh=1' : ''), { cache: 'no-store' }); const j = await r.json();
+          if (!api.lifecycle.active()) return [];
           G.errors = j.events.filter(e => e.error); G.events = j.events.filter(e => !e.error); G.at = Date.now();
-        } catch (e) { G.errors = [{ message: e.message }]; }
+        } catch (e) { if (!api.lifecycle.active()) return []; G.errors = [{ message: e.message }]; }
         return G.events;
       }
       const enrich = ev => { const c = matchClient(ev); return { ...ev, client: c }; };
@@ -145,6 +148,7 @@
 
       /* ---------- Island: heads-up before, live during, nudge after ---------- */
       function tick() {
+        if (!api.lifecycle.active()) return;
         const I = api.island;
         const now = Date.now(), active = api.meetings.active(), lead = opts().lead * 60e3;
         const list = G.events.filter(e => !e.allDay).map(enrich);
@@ -164,8 +168,8 @@
           if (!logged) I.show({ icon: '📝', color: '#8a3ffc', title: `${ended.client.name} meeting ended`, sub: 'Grab the action items while they’re fresh', actions: [{ label: 'Import notes', run: () => api.meetings.importNotes(ended.client.id) }, { label: 'Later', run: () => {} }] });
         }
       }
-      clearInterval(G.tickT); G.tickT = setInterval(tick, 30000);
-      clearInterval(G.loadT); G.loadT = setInterval(() => load().then(() => { repaint(); tick(); }), 5 * 60e3);
+      api.lifecycle.interval(tick, 30000);
+      api.lifecycle.interval(() => load().then(() => { if (api.lifecycle.active()) { repaint(); tick(); } }), 5 * 60e3);
 
       /* ---------- settings ---------- */
       async function settings() {
@@ -203,7 +207,7 @@
       api.commands.add({ title: 'Start meeting from calendar (current / next)', run: () => { const ev = G.events.map(enrich).find(e => e.end > Date.now()); if (ev) startFor(ev); else api.ui.toast('No upcoming meetings'); } });
 
       // first load
-      (async () => { if (api.system().mode === 'nas') { try { G.cfg = await (await fetch('api/calendar/config', { cache: 'no-store' })).json(); } catch (e) {} } await load(); repaint(); tick(); })();
+      (async () => { if (api.system().mode === 'nas') { try { G.cfg = await (await fetch('api/calendar/config', { cache: 'no-store' })).json(); } catch (e) {} } await load(); if (api.lifecycle.active()) { repaint(); tick(); } })();
     }
   });
 })();
