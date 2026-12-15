@@ -86,9 +86,11 @@ async function handle(req, res) {
       sendApp(req, res, rel === '/index.html' ? bundle.page(buf, url) : buf, MIME[path.extname(file)] || 'application/octet-stream');
     });
   } catch (e) {
+    if (req.aborted || res.destroyed) return;
     console.error(e);
     require('./lib/problems').record('error', `${req.method} ${String(req.url || '').split('?')[0].slice(0, 80)}: ${e.message}`, { stack: e.stack });
-    send(res, 500, { error: e.message });
+    if (!res.headersSent) send(res, 500, { error: e.message });
+    else res.destroy();
   }
 }
 

@@ -10,6 +10,7 @@ function readBody(req, limit = 10 * 1024 * 1024) {
     let size = 0; const chunks = [];
     req.on('data', c => { size += c.length; if (size > limit) { reject(new Error('Body too large')); req.destroy(); } else chunks.push(c); });
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.once('aborted', () => reject(new Error('Request aborted')));
     req.on('error', reject);
   });
 }

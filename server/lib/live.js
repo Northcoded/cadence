@@ -9,18 +9,27 @@
 const clients = new Set();
 const MAX = 64;
 function subscribe(req, res) {
-  if (clients.size >= MAX) { const oldest = clients.values().next().value; try { oldest.end(); } catch {} clients.delete(oldest); }
+  if (clients.size >= MAX) { const oldest = clients.values().next().value; disconnect(oldest); }
   res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', 'X-Content-Type-Options': 'nosniff' });
   res.write('retry: 3000\n\n');
   clients.add(res);
   const drop = () => clients.delete(res);
-  req.on('close', drop); res.on('error', drop);
+  res.once('close', drop); res.once('error', drop);
+}
+function disconnect(res) {
+  clients.delete(res);
+  try { res.destroy(); } catch {}
+}
+// Events are invalidation hints, not data. A slow client can reconnect and pull.
+function write(res, line) {
+  try { if (res.destroyed || res.writableEnded || !res.write(line)) disconnect(res); }
+  catch { disconnect(res); }
 }
 function broadcast(msg) {
   const line = `data: ${JSON.stringify({ at: Date.now(), ...msg })}\n\n`;
-  for (const res of clients) { try { res.write(line); } catch { clients.delete(res); } }
+  for (const res of clients) write(res, line);
 }
-const ping = setInterval(() => { for (const res of clients) { try { res.write(': ping\n\n'); } catch { clients.delete(res); } } }, 25e3);
+const ping = setInterval(() => { for (const res of clients) write(res, ': ping\n\n'); }, 25e3);
 ping.unref();
 const count = () => clients.size;
 module.exports = { subscribe, broadcast, count };
