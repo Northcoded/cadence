@@ -762,6 +762,59 @@
       }));
       return snowGlow.get(key);
     }
+    const cinematic=[];let lensCanvas=null;
+    function emitCinematic(kind,x,y,r,power){
+      if(!cfg.materialAware||AMBIENT||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+      const intensity=Math.max(0,Math.min(1,Number.isFinite(S.intensity)?S.intensity:.6));
+      if(!intensity)return;
+      const count=Math.round(24+intensity*100),particles=[];
+      for(let i=0;i<count;i++){const a=Math.random()*Math.PI*2;particles.push({a,d:.2+Math.random()*.8,spin:(Math.random()-.5)*2,size:1+Math.random()*1.8});}
+      cinematic.push({kind,x,y,r:Math.min(400,Math.max(8,r)),power,intensity,start:performance.now(),particles});
+      if(cinematic.length>8)cinematic.shift();
+    }
+    function drawLens(now){
+      const e=[...cinematic].reverse().find(v=>v.kind==='force'&&v.power<0||v.kind==='blast');
+      if(!e||!cv)return;
+      const t=(now-e.start)/850;if(t>=1)return;
+      const r=Math.min(130,e.r)*Math.sqrt(e.intensity/.6),x=e.x,y=e.y;
+      if(r<4)return;
+      if(!lensCanvas)lensCanvas=document.createElement('canvas');
+      const n=Math.ceil(r*2);if(lensCanvas.width!==n||lensCanvas.height!==n){lensCanvas.width=n;lensCanvas.height=n;}
+      const g=lensCanvas.getContext('2d');g.clearRect(0,0,n,n);
+      // Sample the current page's visible simulation layer in narrow radial bands.
+      // Transparent source pixels remain transparent; this is optical feedback, not physical strain.
+      const sx=cv.width/innerWidth,sy=cv.height/innerHeight;
+      for(let j=12;j>=1;j--){
+        const a=j/12,rr=r*a,warp=e.kind==='force'?1+.28*(1-a)*(1-t):1+.12*Math.sin(a*14-t*10)*(1-t);
+        g.save();g.beginPath();g.arc(n/2,n/2,rr,0,Math.PI*2);g.clip();
+        const sr=rr*warp;
+        if(x-sr>=0&&y-sr>=0&&x+sr<=innerWidth&&y+sr<=innerHeight){if(textureCanvas)g.drawImage(textureCanvas,(x-sr)*DPR,(y-sr)*DPR,sr*2*DPR,sr*2*DPR,n/2-rr,n/2-rr,rr*2,rr*2);g.drawImage(cv,(x-sr)*sx,(y-sr)*sy,sr*2*sx,sr*2*sy,n/2-rr,n/2-rr,rr*2,rr*2);}
+        g.restore();
+      }
+      ax.save();ax.globalAlpha=(1-t)*.8;ax.drawImage(lensCanvas,x-r,y-r,r*2,r*2);ax.restore();
+    }
+    function drawCinematic(){
+      const now=performance.now();ax.save();ax.setTransform(DPR,0,0,DPR,0,0);
+      const stage=document.querySelector('[data-havoc-lab-stage]');
+      if(stage){const b=stage.getBoundingClientRect();ax.beginPath();ax.rect(b.left,b.top,b.width,b.height);ax.clip();}
+      drawLens(now);
+      ax.globalCompositeOperation='lighter';
+      for(let i=cinematic.length-1;i>=0;i--){
+        const e=cinematic[i],t=(now-e.start)/850;if(t>=1){cinematic.splice(i,1);continue;}
+        const pull=e.kind==='force'&&e.power<0,col=pull?'167,130,255':e.kind==='heat'?'255,95,45':'255,190,90';
+        const radius=e.r*Math.sqrt(e.intensity/.6),fade=(1-t)*e.intensity;
+        for(let j=0;j<3;j++){
+          const k=Math.max(.02,pull?1-t-j*.12:t-j*.12);
+          ax.beginPath();ax.arc(e.x,e.y,radius*k,0,Math.PI*2);ax.strokeStyle='rgba('+col+','+(fade*(.85-j*.2))+')';ax.lineWidth=1.2+j*.65;ax.stroke();
+        }
+        for(const p of e.particles){
+          const k=pull?1-t:t,a=p.a+p.spin*t*(pull?1:.15),d=radius*p.d*k;
+          const x=e.x+Math.cos(a)*d,y=e.y+Math.sin(a)*d;
+          ax.strokeStyle='rgba('+col+','+fade+')';ax.lineWidth=p.size;ax.beginPath();ax.moveTo(x,y);ax.lineTo(x-Math.cos(a)*Math.min(12,d*.15)*(pull?-1:1),y-Math.sin(a)*Math.min(12,d*.15)*(pull?-1:1));ax.stroke();
+        }
+      }
+      ax.restore();
+    }
     function drawAir() {
       ax.setTransform(1, 0, 0, 1, 0, 0); ax.clearRect(0, 0, airCv.width, airCv.height);
       for (const f of flakes) {
@@ -786,6 +839,7 @@
         const s = f.r * 2.4 * DPR; ax.drawImage(SOFT, X - s / 2, Y - s / 2, s, s);
       }
       ax.globalAlpha = 1;
+      drawCinematic();
     }
     const onMouse = e => { const t = performance.now(), k = Math.max(1, t - mouse.t); mouse.vx = Math.max(-60, Math.min(60, (e.clientX - mouse.x) / k * 16)); mouse.vy = Math.max(-60, Math.min(60, (e.clientY - mouse.y) / k * 16)); mouse.x = e.clientX; mouse.y = e.clientY; mouse.t = t; };
     let lightPage = true;
@@ -814,7 +868,7 @@
         pending = false;
       }
       if (!busy && bufs && now - lastSent > (idle ? 250 : Math.max(14, S.labFrameInterval || 14))) {
-        if (down && S.tool !== -1 && !AMBIENT) {
+        if (down && !S.worldTool && S.tool !== -1 && !AMBIENT) {
           if (S.tool === FIREWORK) { if (holdN++ % 10 === 0) q(['launch', px, py]); }
           else if (S.tool === LIGHTNING) { if (holdN++ % 25 === 0) q(['strike', px, py]); }
           else q(['paint', px, py, px, py, S.tool, S.brush]);
@@ -824,7 +878,7 @@
         port.post({ t: 'frame', gen, view: { top: 0, viewH: H }, input, bufs }, [bufs.buf, bufs.lbuf, bufs.ov, bufs.heat, bufs.solid, bufs.material]);
         bufs = null;
       }
-      if (S.snowing || flakes.length) { updateAir(dt); drawAir(); } else if (airCv.dataset.dirty) { ax.clearRect(0, 0, airCv.width, airCv.height); delete airCv.dataset.dirty; }
+      if (S.snowing || flakes.length || cinematic.length) { updateAir(dt); drawAir(); airCv.dataset.dirty='1'; } else if (airCv.dataset.dirty) { ax.clearRect(0, 0, airCv.width, airCv.height); delete airCv.dataset.dirty; }
       if (flakes.length) airCv.dataset.dirty = 1;
       Sound.tickFire();
       if (AMBIENT) {
@@ -942,7 +996,7 @@
     function act(id) {
       if (id === 'more') { hud.classList.toggle('open'); return; }
       if (id === 'tilt') { window.CadenceTilt.set(!window.CadenceTilt.wanted()).then(syncHud); return; }
-      if (id[0] === 't') { S.tool = +id.slice(1); recent = [S.tool, ...recent.filter(t => t !== S.tool)].slice(0, 4); if (PHONE) hud.classList.remove('open'); }
+      if (id[0] === 't') { S.worldTool=null; S.tool = +id.slice(1); recent = [S.tool, ...recent.filter(t => t !== S.tool)].slice(0, 4); if (PHONE) hud.classList.remove('open'); }
       else if (id === 'ignite') q(['ignite']);
       else if (id === 'snowfall') setOpt('snowing', !S.snowing);
       else if (id === 'storm') setOpt('storm', !S.storm);
@@ -961,6 +1015,7 @@
       if (PHONE) hud.classList.add('phone');
       hud.innerHTML = (PHONE ? `<div class="grab" aria-hidden="true"></div><div class="mini"></div>` : '') + `<div class="full"><div class="brand"><i></i>ELEMENTS</div>`
         + `<div class="modes" role="group" aria-label="Mode"><button data-mode="physics" aria-pressed="false">Physics</button><button data-mode="elements" class="on" aria-pressed="true">Elements</button></div><div class="sep"></div>`
+        + (cfg.materialAware?'<div class="modes"><button data-world="blast">Blast</button><button data-world="pull">Gravity</button><button data-world="heat">Laser heat</button><button data-world="cut">Cut</button><button data-world="drop">Release</button></div>':'')
         + TOOLS.map(t => btn('t' + t.id, t.name, t.color, t.key, t.icon)).join('')
         + `<div class="sep"></div><label class="size">Size <input type="range" min="1" max="16" value="${S.brush}" aria-label="Brush size"></label><label class="size">Wind <input class="wind" type="range" min="-20" max="20" value="${Math.round(S.windBase * 10)}" aria-label="Wind"></label>`
         + (TILT_OK ? btn('tilt', 'Tilt to pour', '#9fd3c7', '', ICONS.tilt) : '') + btn('ignite', 'Ignite', '#ff7a1f', 'I', ICONS.ignite) + btn('snowfall', 'Snowfall', '#dfe8f7', 'S', ICONS.snowfall) + btn('storm', 'Storm', '#9fb4ff', 'T', ICONS.storm) + btn('heat', 'Heat view', '#ff6b3d', 'V', ICONS.heat) + btn('look', 'Look: sharp or pixel', '#fff', 'P', ICONS.look)
@@ -974,6 +1029,8 @@
       hud.addEventListener('click', e => {
         const b = e.target.closest('button'); if (!b) return; e.stopPropagation();
         if (b.dataset.mode) { if (b.dataset.mode === 'physics') { stop(); dispatchEvent(new CustomEvent('havoc:mode', { detail: 'physics' })); } return; }
+        if(b.dataset.world){S.worldTool=({blast:['blast',1],pull:['force',-6],heat:['heat',1000],cut:['cut',1],drop:['drop',1]})[b.dataset.world];syncHud();return;}
+        if(b.dataset.id?.startsWith('t')){S.worldTool=null;hud.querySelectorAll('[data-world]').forEach(n=>n.classList.remove('on'));}
         act(b.dataset.id);
       });
       hud.querySelector('.size input').addEventListener('input', e => { S.brush = +e.target.value; });
@@ -996,9 +1053,10 @@
         mini.innerHTML = (cur ? btn('t' + cur.id, cur.name, cur.color, '', cur.icon) : '') + rec.map(id => { const t = tt(id); return btn('t' + t.id, t.name, t.color, '', t.icon); }).join('')
           + '<span class="gap"></span>' + btn('more', 'All tools', '#fff', '', ICONS.more) + btn('pause', 'Pause', '#fff', '', ICONS.pause) + btn('close', 'Exit', '#fff', '', ICONS.close);
       }
+      hud.querySelectorAll('[data-world]').forEach(b=>{const k=({blast:'blast',pull:'force',heat:'heat',cut:'cut',drop:'drop'})[b.dataset.world];const on=S.worldTool?.[0]===k;b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on));});
       hud.querySelectorAll('button[data-id]').forEach(b => {
         const id = b.dataset.id;
-        b.classList.toggle('on', id === 't' + S.tool || (id === 'snowfall' && S.snowing) || (id === 'pause' && S.paused) || (id === 'lights' && S.lightMode !== 3) || (id === 'look' && !S.sharp) || (id === 'storm' && S.storm) || (id === 'heat' && S.heatView) || (id === 'settle' && !S.snowEverywhere) || (id === 'sound' && S.sound) || (id === 'tilt' && window.CadenceTilt && window.CadenceTilt.wanted()));
+        b.classList.toggle('on', (!S.worldTool && id === 't' + S.tool) || (id === 'snowfall' && S.snowing) || (id === 'pause' && S.paused) || (id === 'lights' && S.lightMode !== 3) || (id === 'look' && !S.sharp) || (id === 'storm' && S.storm) || (id === 'heat' && S.heatView) || (id === 'settle' && !S.snowEverywhere) || (id === 'sound' && S.sound) || (id === 'tilt' && window.CadenceTilt && window.CadenceTilt.wanted()));
         if (id === 'pause') { b.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${S.paused ? ICONS.play : ICONS.pause}</svg><span class="nm">${S.paused ? 'Play' : 'Pause'}</span>`; b.setAttribute('aria-label', S.paused ? 'Play' : 'Pause'); }
         if (id === 'sound') b.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${S.sound ? ICONS.sound : ICONS.mute}</svg><span class="nm">Sound</span>`;
       });
@@ -1067,8 +1125,8 @@
       addEventListener('pointermove', onMouse, { passive: true });
       addEventListener('resize', onResize);
       if (!AMBIENT) {
-        cv.addEventListener('pointerdown', e => { down = true; holdN = 1; try { cv.setPointerCapture(e.pointerId); } catch (_) {} [px, py] = toGrid(e); if (S.tool === FIREWORK) q(['launch', px, py]); else if (S.tool === LIGHTNING) q(['strike', px, py]); else q(['paint', px, py, px, py, S.tool, S.brush]); });
-        cv.addEventListener('pointermove', e => { if (!down) return; const [x, y] = toGrid(e); if (S.tool !== FIREWORK && S.tool !== LIGHTNING) q(['paint', px, py, x, y, S.tool, S.brush]); px = x; py = y; });
+        cv.addEventListener('pointerdown', e => { down = true; holdN = 1; try { cv.setPointerCapture(e.pointerId); } catch (_) {} [px, py] = toGrid(e); if(S.worldTool){const [kind,power]=S.worldTool;api.worldEffect(kind,e.clientX,e.clientY,Math.max(18,S.brush*CELL*3),power);return;} if (S.tool === FIREWORK) q(['launch', px, py]); else if (S.tool === LIGHTNING) q(['strike', px, py]); else q(['paint', px, py, px, py, S.tool, S.brush]); });
+        cv.addEventListener('pointermove', e => { if (!down || S.worldTool) return; const [x, y] = toGrid(e); if (S.tool !== FIREWORK && S.tool !== LIGHTNING) q(['paint', px, py, x, y, S.tool, S.brush]); px = x; py = y; });
         const up = () => { down = false; }; cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
         cv.addEventListener('contextmenu', e => e.preventDefault());
         // hold the page still underneath while it's matter
@@ -1089,7 +1147,7 @@
       Sound.disable(); S.sound = false;
       watchLedges(false);
       textureAtlas=textureMask=textureCanvas=textureOwners=null;
-      host && host.remove(); host = null; hud = null; cv = null; comp = null; flakes = [];
+      host && host.remove(); host = null; hud = null; cv = null; comp = null; flakes = []; cinematic.length=0;lensCanvas=null;
       if (port) { port.kill(); port = null; }   // a fresh engine next time
     }
     api.start = start; api.stop = stop;
@@ -1109,6 +1167,7 @@
       melt(x, y, r = 40, rx = r) { if (!ready) return; const [cx, cy] = cell(x, y); q(['melt', cx, cy, Math.max(1, Math.round(r / CELL)), Math.max(1, Math.round(rx / CELL))]); },
       // { snow, everywhere, wind, rain, storm, lights: 'twinkle'|'chase'|'steady'|null, palette }
       set(o) {
+        if ('intensity' in o && Number.isFinite(o.intensity)) setOpt('intensity',Math.max(0,Math.min(1,o.intensity)));
         if ('renderStyle' in o && Number.isInteger(o.renderStyle)) S.renderStyle = Math.max(0, Math.min(4, o.renderStyle));
         if ('glow' in o && Number.isFinite(o.glow)) S.glow = Math.max(0, Math.min(2, o.glow));
         if ('sharp' in o) setOpt('sharp', !!o.sharp);
@@ -1153,7 +1212,7 @@
       // Cadence: the fan blowing from (x, y) towards (dx, dy) (a unit direction), len and width in page pixels
       gust(x, y, dx, dy, len = 260, wid = 70, secs = 0.15) { if (!ready) return; const [cx, cy] = cell(x, y); q(['gust', cx, cy, dx, dy, Math.round(len / CELL), Math.round(wid / CELL), Math.max(1, Math.round(secs * 60))]); },
       labBounds(left,top,right,bottom) { const [x0,y0]=cell(left,top),[x1,y1]=cell(right,bottom);q(['labBounds',x0,y0,x1,y1]); },
-      worldEffect(kind,x,y,r,power=1) { const [cx,cy]=cell(x,y); q(['worldEffect',kind,cx,cy,Math.ceil(r/CELL),power]); },
+      worldEffect(kind,x,y,r,power=1) { const [cx,cy]=cell(x,y); if(kind==='drop'){q(['dropAt',cx,cy,0,0]);return;} q(['worldEffect',kind,cx,cy,Math.ceil(r/CELL),power]); emitCinematic(kind,x,y,r,power); },
       labSpeed(rate) { S.labFrameInterval=14/Math.max(.1,Math.min(1,rate)); },
       singleStep() { setOpt('paused',true); q(['singleStep']); },
       dropAt(x,y,vx=0,vy=0) { const [cx,cy]=cell(x,y); q(['dropAt',cx,cy,vx,vy]); },
