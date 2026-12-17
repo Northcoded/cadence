@@ -158,6 +158,13 @@ function ENGINE(env) {
   function splashAt(i, x, y, v) {
     if (R() > 0.4 || (opts.materialAware && R() > 0.25)) return;
     const k = Math.min(1, (v - 6) / 18), n = opts.materialAware ? 1 : 1 + ((k * 3) | 0);
+    if(rigid?.sealed){
+      // A sealed tank keeps splash mass in the grid, even at particle limits.
+      let j=i;
+      for(let h=0;h<Math.min(14,v*.4)&&j>=W&&grid[j-W]===E;h++)j-=W;
+      if(j!==i){swap(i,j);fv[j]=0;}
+      return;
+    }
     grid[i] = E; life[i] = 0; wakeAt(i);
     drop(x, y - 1, (R() - 0.5) * 1.4, -(0.6 + k * 1.6 + R() * 0.6));
     for (let c = 0; c < n; c++) {   // a little of the surface goes up too
@@ -248,7 +255,7 @@ function ENGINE(env) {
     return { top, bot };
   }
   function ecoStep() {
-    if (++ecoT % 45) return;
+    if (rigid?.sealed || ++ecoT % 45) return;
     // weed grows a cell at a time while there's water above its tip; the coppery kind is short and bushy
     for (const k of kelp) {
       if (grid[k.y * W + k.x] !== KELP) { k.dead = true; continue; }
@@ -504,7 +511,7 @@ function ENGINE(env) {
               if (t > 100 && R() < 0.06) { set(x, y, STEAM, rr(120, 220)); heatTo(x, y, t - 60, 0.2); break; }
               if (t > 30) heatTo(x, y, 20, 0.004);
               if (t < -3 && R() < 0.01) { const j = randN(x, y); if (j >= 0 && (grid[j] === ICE || grid[j] === SNOW)) { set(x, y, ICE); break; } }
-              if (y > 0 && grid[i - W] === E && R() < 0.0004) { grid[i] = E; break; }
+              if (!rigid?.sealed && y > 0 && grid[i - W] === E && R() < 0.0004) { grid[i] = E; break; }
               if (opts.snowing && y > 0 && y < H - 1 && grid[i + W] === E && R() < 0.15 && hangsFromLights(x, y)) { set(x, y, ICE); break; }
               if(opts.materialAware){
                 for(const [dx,dy] of [[0,-1],[-1,0],[1,0],[0,1]]){const nx=x+dx,ny=y+dy;if(nx<0||nx>=W||ny<0||ny>=H)continue;const j=ny*W+nx;
@@ -1211,7 +1218,7 @@ function ENGINE(env) {
       els[cid] = null; boxGone[cid] = 1;
     }
     const cells = e.cells.filter(c => owner[c] === id);
-    if (cells.length) {const s=makeSprite(cells, 0, e.material);if(e.bodyIdentity)s.bodyIdentity=e.bodyIdentity;}
+    if (cells.length) {const s=makeSprite(cells, 0, e.material);s.hasTexture=rigid && captured.has(id);if(rigid && e.glyph && !e.lost){s.glyph=id;s.originX=s.x;s.originY=s.y;}if(e.bodyIdentity)s.bodyIdentity=e.bodyIdentity;}
     els[id] = null; boxGone[id] = 1;
     if (opts.materialAware && e.isBox) for(let i=0;i<N;i++) if(boxOf[i]===id) {hole[i]=1;wakeAt(i);}
   }
@@ -1322,6 +1329,364 @@ function ENGINE(env) {
       if(!spriteHits(a,ax,ay,a.a)){a.x=ax;a.y=ay;}if(!spriteHits(b,bx,by,b.a)){b.x=bx;b.y=by;}
     }
   }
+  // Only detached bodies belong to Matter. The page and loose matter stay
+  // authoritative in the grid. No second integration or settling pass.
+  let rigid, captured;
+  function createRigidWorld() {
+    if (!globalThis.Matter && typeof importScripts === 'function') importScripts('matter.min.js', 'glyph-physics.js');
+    const Matter = globalThis.Matter;
+    const { Engine, Bodies, Body, Composite } = Matter;
+    const engine = Engine.create();
+    engine.gravity.scale = .00042;
+    const world = engine.world, registry = new Map(), terrain = new Map();
+    const wall = (x,y,w,h) => Bodies.rectangle(x,y,w,h,{isStatic:true});
+    Composite.add(world, [wall(-11,H/2,21,H+60), wall(W+10,H/2,21,H+60),
+      wall(W/2,H+10,W+60,21), wall(W/2,-11,W+60,21)]);
+    let sink = null, grab = null;
+    const footprint = [];
+
+    // Merge identical horizontal runs vertically. Reconcile changed spans
+    // before every solve so a released support cannot leave a collider.
+    function syncTerrain() {
+      const spans = new Map();
+      for (let y=0; y<H; y++) {
+        for (let x=0; x<W;) {
+          const start=x;
+          while (x<W) {
+            const i=y*W+x, m=grid[i];
+            if (!(m===PAGE && (!els[owner[i]]?.glyph || (layer[i]===2 && !boxGone[boxOf[i]])) || m===STONE || m===ICE || m===GLASS || m===WOOD || m===SURF)) break;
+            x++;
+          }
+          if (start===x) { x++; continue; }
+          const key=start*W+x;
+          let rows=spans.get(key);
+          if (!rows) spans.set(key, rows=[]);
+          const last=rows[rows.length-1];
+          if (last && last.end===y) last.end++;
+          else rows.push({start,x,y,end:y+1});
+        }
+      }
+      const keep=new Set();
+      for (const rows of spans.values()) for (const {start,x,y,end} of rows) {
+        const key=[start,x,y,end].join(',');
+        keep.add(key);
+        if (terrain.has(key)) continue;
+        const b=wall((start+x-1)/2,(y+end-1)/2,x-start,end-y);
+        terrain.set(key,b);
+        Composite.add(world,b);
+      }
+      for (const [key,b] of terrain) if (!keep.has(key)) {
+        Composite.remove(world,b);
+        terrain.delete(key);
+      }
+    }
+
+    function register(s) {
+      let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity;
+      for(let k=0;k<s.n;k++){
+        left=Math.min(left,s.dx[k]); right=Math.max(right,s.dx[k]);
+        top=Math.min(top,s.dy[k]); bottom=Math.max(bottom,s.dy[k]);
+      }
+      const w=right-left+1,h=bottom-top+1,m=materialOf(s.material);
+      const feel={density:m.density*.001,restitution:m.restitution,friction:.5};
+      const b=s.glyph ? HavocGlyph.body(Bodies,s.x,s.y,w,h,s.a,feel)
+        : Bodies.rectangle(s.x,s.y,w,h,{...feel,angle:s.a});
+      if(s.parentIdentity && s.edge.length>=3){
+        const hull=Matter.Vertices.hull(Array.from(s.edge,k=>({x:s.x+s.dx[k],y:s.y+s.dy[k]})));
+        if(hull.length>=3 && Matter.Vertices.area(hull)>1)Body.setVertices(b,hull);
+      }
+      Body.setMass(b,s.n*feel.density);
+      Body.setAngularVelocity(b,s.va);
+      registry.set(s.bodyIdentity,b);
+      Composite.add(world,b);
+      return b;
+    }
+
+    // Transform cell offsets in the body's frame, then rebuild its actual
+    // collision hull. Rest coordinates limit accumulated plastic strain.
+    function deform(s, x, y, energy, tension=false) {
+      const compliance={metal:.12,plastic:.33,panel:.2,paper:.38,wood:.09}[s.material];
+      if(!compliance || s.glyph || s.n<30)return;
+      const co=Math.cos(s.a),sn=Math.sin(s.a);
+      const u=(x-s.x)*co+(y-s.y)*sn,v=(y-s.y)*co-(x-s.x)*sn;
+      if(!s.rest)s.rest={x:s.dx.slice(),y:s.dy.slice()};
+      const radius=Math.max(3,s.maxR*.48);
+      const amount=Math.min(.3,energy*compliance*.45);
+      const load=Math.hypot(u,v)||1;
+      const normalX=u/load,normalY=(v||(!u?1:0))/load;
+      let mx=0,my=0;
+      for(let k=0;k<s.n;k++){
+        const px=s.rest.x[k],py=s.rest.y[k];
+        const influence=Math.exp(-((px-u)**2+(py-v)**2)/(radius*radius));
+        const strain=influence*amount;
+        const along=px*normalX+py*normalY;
+        const across=py*normalX-px*normalY;
+        const stretch=tension ? amount*Math.max(0,along)*.32 : -strain*radius;
+        // Transverse buckling under compression, narrowing under tension.
+        const buckle=tension ? -across*amount*.06 :
+          Math.sin(along*5/radius)*across*strain*.28;
+        s.dx[k]+=normalX*stretch-normalY*buckle;
+        s.dy[k]+=normalY*stretch+normalX*buckle;
+        s.dx[k]=Math.max(px-radius*.36,Math.min(px+radius*.36,s.dx[k]));
+        s.dy[k]=Math.max(py-radius*.36,Math.min(py+radius*.36,s.dy[k]));
+        mx+=s.dx[k];my+=s.dy[k];
+      }
+      mx/=s.n;my/=s.n;
+      for(let k=0;k<s.n;k++){s.dx[k]-=mx;s.dy[k]-=my;}
+      s.revision=(s.revision||0)+1;
+      s.strain=Math.min(1,(s.strain||0)+amount);
+      const b=registry.get(s.bodyIdentity);
+      if(b){
+        const verts=Array.from(s.edge,k=>({x:s.x+s.dx[k]*co-s.dy[k]*sn,y:s.y+s.dx[k]*sn+s.dy[k]*co}));
+        const hull=Matter.Vertices.hull(verts);
+        if(hull.length>=3 && Matter.Vertices.area(hull)>1){
+          const mass=b.mass;
+          Body.setVertices(b,hull);
+          Body.setMass(b,mass);
+        }
+      }
+    }
+
+    function fracture(s,speed,levels=1){
+      if(!s.uv || s.glyph || s.n<48 || s.depth>=4 || sprites.length>120)return false;
+      let pieces=[s];
+      for(let i=0;i<levels;i++){
+        const next=[];
+        for(const p of pieces)if(!crack(p,speed,next))next.push(p);
+        pieces=next;
+      }
+      if(pieces.length===1)return false;
+      const b=registry.get(s.bodyIdentity);
+      if(b)Composite.remove(world,b);
+      if(grab?.hit===b)grab=null;
+      registry.delete(s.bodyIdentity);
+      for(const p of pieces){
+        p.vy+=s.vy-s.va*(s.x-p.x);
+        p.vx-=s.va*(p.y-s.y);
+        p.va+=s.va;
+      }
+      sprites.splice(sprites.indexOf(s),1,...pieces);
+      return true;
+    }
+
+    // Resolve fracture after Matter finishes traversing the contact pairs.
+    const contacts=[];
+    Matter.Events.on(engine,'collisionStart',({pairs})=>{
+      for(const {bodyA:a,bodyB:b,collision:c} of pairs){
+        const speed=Math.abs((a.velocity.x-b.velocity.x)*c.normal.x+(a.velocity.y-b.velocity.y)*c.normal.y);
+        if(speed<1.25)continue;
+        const {x,y}=c.supports[0];
+        for(const body of [a,b]){
+          if(body.isStatic){
+            for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
+              const id=owner[(Math.round(y)+dy)*W+Math.round(x)+dx];
+              if(els[id]?.material==='glass')contacts.push({id,x,y,speed});
+            }
+          }else contacts.push({body,x,y,speed});
+        }
+      }
+    });
+    function resolveContacts(){
+      const handled=new Set();
+      for(const {body,id,x,y,speed} of contacts){
+        if(handled.has(body||id))continue;
+        handled.add(body||id);
+        if(id){
+          if(!els[id])continue;
+          const before=sprites.length;
+          release(id);
+          if(sprites.length>before)fracture(sprites[before],speed,4);
+          continue;
+        }
+        const s=sprites.find(p=>registry.get(p.bodyIdentity)===body);
+        if(!s)continue;
+        if(speed>materialOf(s.material).fracture && fracture(s,speed,1))continue;
+        deform(s,x,y,speed*.4);
+      }
+      contacts.length=0;
+    }
+
+    // Exchange submerged cells with free volume above the surface. Mark
+    // destinations outside every moving silhouette, never delete excess water.
+    const occupied=new Uint8Array(N), submerged=[];
+    let displaced=0;
+    function excludeWater(){
+      for(const i of submerged){
+        if(grid[i]!==WATER)continue;
+        for(let j=i-W;j>=0;j-=W){
+          if(grid[j]===WATER || occupied[j])continue;
+          if(grid[j]===E){
+            swap(i,j);grid[i]=SURF;footprint.push(i);displaced++;
+          }
+          break;
+        }
+      }
+      for(const i of footprint)occupied[i]=0;
+      for(const i of submerged)occupied[i]=0;
+      submerged.length=0;
+    }
+
+    function effect(kind,x,y,r) {
+      if(kind==='letGo'){grab=null;return;}
+      if(kind==='drag' && grab){grab.x=x;grab.y=y;return;}
+      if(kind==='grab'){
+        const hit=Matter.Query.point([...registry.values()],{x,y}).pop();
+        grab=hit ? {hit,x,y} : null;
+        return;
+      }
+      const energy=intensityScale();
+      if (!energy) return;
+      if(kind==='dent'||kind==='fracture'){
+        const hit=Matter.Query.point([...registry.values()],{x,y}).pop();
+        let s=sprites.find(p=>hit && registry.get(p.bodyIdentity)===hit);
+        if(!s){
+          const i=y*W+x,id=els[boxOf[i]] ? boxOf[i] : owner[i];
+          if(!els[id])return;
+          const before=sprites.length;
+          release(id);
+          s=sprites[before];
+          if(!s)return;
+          register(s);
+        }
+        if(kind==='fracture')fracture(s,energy*3,2);
+        else deform(s,x,y,energy*3);
+        return;
+      }
+      if (kind==='weight') {
+        const w=24,h=14,n=w*h;
+        const s={x,y,n,material:'metal',bodyIdentity:++bodySequence,a:0,va:0,vx:0,vy:energy,
+          dx:[],dy:[],edge:[],cr:[],cg:[],cb:[],cl:new Uint8Array(n),maxR:14};
+        for(let k=0;k<n;k++){
+          const u=k%w,v=Math.floor(k/w);
+          s.dx.push(u-(w-1)/2); s.dy.push(v-(h-1)/2);
+          if(!u||!v||u===w-1||v===h-1)s.edge.push(k);
+          const l=!v||!u?210:v===h-1||u===w-1?55:145-v*4;
+          s.cr.push(l);s.cg.push(l+6);s.cb.push(l+13);
+        }
+        sprites.push(s);
+        return;
+      }
+      if(kind==='sink') sink={x,y,r:r*2,life:150};
+      if(kind!=='shoot' && kind!=='sink')return;
+      let nearest=Infinity, word;
+      const ids=new Set();
+      for(let yy=Math.max(0,y-r);yy<=Math.min(H-1,y+r);yy++)
+        for(let xx=Math.max(0,x-r);xx<=Math.min(W-1,x+r);xx++){
+          const id=owner[yy*W+xx];
+          const distance=(xx-x)**2+(yy-y)**2;
+          if(!els[id]?.glyph || distance>r*r)continue;
+          if(distance<nearest){nearest=distance;word=els[id].glyph;}
+          ids.add(id);
+        }
+      if(kind==='shoot' && word){
+        ids.clear();
+        for(let id=1;id<els.length;id++)if(els[id]?.glyph===word)ids.add(id);
+      }
+      for(const id of ids){
+        const before=sprites.length;
+        release(id);
+        if(before===sprites.length)continue;
+        const s=sprites[before], b=register(s);
+        HavocGlyph.kick(Body,b,s.x-x,s.y-y,0,-1.3*energy,0,0,(a,z)=>(a+R()*(z-a))*energy);
+        s.vx=b.velocity.x; s.vy=b.velocity.y; s.va=b.angularVelocity;
+      }
+      if(kind==='shoot')radialImpulse(x,y,r,1.6);
+    }
+
+    function cover() {
+      for(const s of sprites) {
+        const c=Math.cos(s.a),sn=Math.sin(s.a);
+        let wet=0,hot=false;
+        for(let k=0;k<s.n;k++){
+          const x=Math.round(s.x+c*s.dx[k]-sn*s.dy[k]),y=Math.round(s.y+sn*s.dx[k]+c*s.dy[k]);
+          if(x<0||x>=W||y<0||y>=H)continue;
+          const i=y*W+x,t=grid[i];
+          if(t===WATER || grid[i+W]===WATER || grid[i-1]===WATER || grid[i+1]===WATER)wet++;
+          if(t===FIRE||t===EMBER||t===LAVA||grid[i+W]===FIRE||grid[i-W]===FIRE)hot=true;
+          if(t===E){grid[i]=SURF;occupied[i]=1;footprint.push(i);}
+          else if(t===WATER&&!occupied[i]){occupied[i]=1;submerged.push(i);}
+        }
+        // After volume exclusion the interior is dry. Estimate the immersed
+        // fraction from the waterline at both flanks instead of counting only
+        // the single wet layer on the underside.
+        s.wet=wet/s.n;
+        const body=registry.get(s.bodyIdentity);
+        if(wet && body){
+          const {min,max}=body.bounds;
+          let immersion=0,samples=0;
+          for(const x of [Math.floor(min.x)-1,Math.ceil(max.x)+1]){
+            if(x<0 || x>=W)continue;
+            let y=Math.min(H-1,Math.ceil(max.y));
+            while(y>=0 && y>=min.y && grid[y*W+x]!==WATER)y--;
+            if(y<min.y || y<0)continue;
+            while(y>min.y && grid[(y-1)*W+x]===WATER)y--;
+            immersion+=Math.min(1,(max.y-y+1)/Math.max(1,max.y-min.y));
+            samples++;
+          }
+          if(samples)s.wet=Math.max(s.wet,immersion/samples);
+        }
+        if(hot && materialOf(s.material).burn>.3)s.burning=true;
+        if(s.wet>.1)s.burning=false;
+      }
+      excludeWater();
+    }
+    function solve() {
+      for(const i of footprint)if(grid[i]===SURF){grid[i]=E;wakeAt(i);}
+      footprint.length=0;
+      if(sink && --sink.life<=0)sink=null;
+      if(sink && sink.life%4===0)environmentalImpulse(sink.x,sink.y,Math.min(80,sink.r),-3*intensityScale());
+      if(!sprites.length)return;
+      syncTerrain();
+      const tears=[];
+      sprites=sprites.filter(s=>{
+        const b=registry.get(s.bodyIdentity)||register(s);
+        const dx=sink?sink.x-s.x:0,dy=sink?sink.y-s.y:0,d=Math.hypot(dx,dy);
+        if(grab?.hit===b){
+          const distance=Math.hypot(grab.x-s.x,grab.y-s.y);
+          if(distance>18 && simulationSteps%5===0 && !s.glyph){
+            deform(s,grab.x,grab.y,Math.min(2,distance/45),true);
+            if(s.strain>.65 && ['paper','plastic','panel'].includes(s.material))tears.push(s);
+          }
+          const clamp=v=>Math.max(-7,Math.min(7,v));
+          s.vx=clamp(.48*s.vx+.15*(grab.x-s.x));
+          s.vy=clamp(.48*s.vy+.15*(grab.y-s.y))-.117;
+        }
+        if(sink && d<sink.r){
+          const pull=1.4*intensityScale()*(1-d/sink.r)/Math.max(1,d);
+          s.vx=s.vx*.89+dx*pull;s.vy=s.vy*.89+dy*pull-.117;
+        }
+        if(s.burning){
+          s.damage=(s.damage||0)+2*materialOf(s.material).burn;
+          for(let k=0;k<s.n;k++){
+            s.cl[k]=Math.max(s.cl[k],Math.min(255,s.damage));
+            if(R()>.014 && s.damage<255)continue;
+            const x=Math.round(s.x+Math.cos(s.a)*s.dx[k]-Math.sin(s.a)*s.dy[k]);
+            const y=Math.round(s.y+Math.sin(s.a)*s.dx[k]+Math.cos(s.a)*s.dy[k]);
+            if(x>=0&&x<W&&y>=0&&y<H&&grid[y*W+x]===E)
+              set(x,y,s.damage>=255?(R()<.4?ASH:EMBER):FIRE,rr(18,48));
+          }
+        }
+        if((sink && d<Math.max(5,s.maxR*.45)) || s.damage>=255){
+          if(grab?.hit===b)grab=null;
+          Composite.remove(world,b); registry.delete(s.bodyIdentity);return false;
+        }
+        const wet=s.wet||0;
+        if(!wet && Math.hypot(s.vx,s.vy)>.3)displaceFragment(s);
+        Body.setVelocity(b,{x:s.vx*(1-.12*wet),y:s.vy*(1-.15*wet)-.117*wet/materialOf(s.material).density});
+        return true;
+      });
+      Engine.update(engine,1000/60);
+      for(const s of sprites){
+        const b=registry.get(s.bodyIdentity);
+        s.x=b.position.x;s.y=b.position.y;s.a=b.angle;s.va=b.angularVelocity;
+        s.vx=b.velocity.x;s.vy=b.velocity.y;
+      }
+      resolveContacts();
+      for(const s of tears)if(registry.has(s.bodyIdentity))fracture(s,1);
+    }
+    return {cover,solve,effect,get displaced(){return displaced;},get sink(){return sink;}};
+  }
+
   function updateSprites() {
     const next = [];
     for (const s of sprites) {
@@ -1401,7 +1766,7 @@ function ENGINE(env) {
     }
   }
   function crack(s, impact, out) {
-    const th = opts.materialAware&&s.material==='wood'?Math.PI/2+(R()-.5)*.3:R()*Math.PI, nx = Math.cos(th), ny = Math.sin(th), off = (R() - 0.5) * s.maxR * 0.4;
+    const th = rigid && s.material==='glass' ? (R()-.5)*1.5 : opts.materialAware&&s.material==='wood'?Math.PI/2+(R()-.5)*.3:R()*Math.PI, nx = Math.cos(th), ny = Math.sin(th), off = (R() - 0.5) * s.maxR * 0.4;
     const A = [], B = [];
     for (let k = 0; k < s.n; k++) (s.dx[k] * nx + s.dy[k] * ny > off ? A : B).push(k);
     if (A.length < 12 || B.length < 12) return false;
@@ -1413,6 +1778,7 @@ function ENGINE(env) {
       const cx = sx / m, cy = sy / m;
       const p = { x: cx, y: cy - 0.5, vx: s.vx + sign * nx * (0.4 + R() * 0.4), vy: -impact * 0.25, a: 0, va: m < 25000 ? sign * (0.01 + R() * 0.015) : 0, n: m, depth: s.depth + 1, material: s.material, bounces: 0,
         dx: new Float32Array(m), dy: new Float32Array(m), cr: new Uint8Array(m), cg: new Uint8Array(m), cb: new Uint8Array(m), cl: new Uint8Array(m), cm: new Uint8Array(m), edge: null, maxR: 0 };
+      p.hasTexture=s.hasTexture;
       if(s.uv)p.uv=new Int32Array(m).fill(-1);
       const key = new Set(); const pos = [];
       for (let q = 0; q < m; q++) {
@@ -1592,6 +1958,24 @@ function ENGINE(env) {
         break;
       }
       // a glass jar, open at the top: [x0, y0, x1, y1]
+      case 'removeSupport': {
+        if(!rigid)break;
+        const id=owner[ev[2]*W+ev[1]],e=els[id];
+        if(e?.material==='wood'){
+          for(const i of e.cells)if(owner[i]===id)setI(i,E,0);
+          els[id]=null;boxGone[id]=1;
+        }
+        break;
+      }
+      case 'fillBasin': {
+        if(!rigid)break;
+        rigid.sealed=true;
+        const [,left,top,right,bottom]=ev;
+        for(let y=Math.max(0,top);y<=Math.min(H-1,bottom);y++)
+          for(let x=Math.max(0,left);x<=Math.min(W-1,right);x++)
+            if(grid[y*W+x]===E)set(x,y,WATER);
+        break;
+      }
       case 'labBounds': {
         if(!opts.materialAware)break;
         const [,x0,y0,x1,y1]=ev;
@@ -1613,6 +1997,7 @@ function ENGINE(env) {
         const [,kind,x,y,r,power]=ev;
         if(![x,y,r,power].every(Number.isFinite))break;
         const radius=Math.max(1,Math.min(80,Math.round(r)));
+        rigid?.effect(kind,x,y,radius);
         if(kind==='cut'&&intensityScale()>0){
           const rr=Math.max(1,Math.round(radius*.35*Math.sqrt(intensityScale())));
           for(let dy=-rr;dy<=rr;dy++)for(let dx=-rr;dx<=rr;dx++){const xx=Math.round(x+dx),yy=Math.round(y+dy);if(dx*dx+dy*dy>rr*rr||xx<0||xx>=W||yy<0||yy>=H)continue;const i=yy*W+xx;if(grid[i]===PAGE){const m=materialOf(els[owner[i]]?.material);if(m.strength<=5||intensityScale()>1.2)setI(i,E,0);else{char(i,Math.round(100*intensityScale()));pristine[i]=0;wakeAt(i);heatTo(xx,yy,900,.5);}}}
@@ -1668,7 +2053,7 @@ function ENGINE(env) {
   function render() {
     const relight = (fc & 1) === 0;
     if (relight) { sweepLight(); spR.fill(0); spG.fill(0); spB.fill(0); }
-    for (let c = 0; c < CW * CH; c++) rendered[c] = (opts.materialAware && sprites.length>0) || awake[c] || ((c + fc) & 3) === 0 ? 1 : 0;
+    for (let c = 0; c < CW * CH; c++) rendered[c] = (opts.materialAware && !rigid && sprites.length>0) || awake[c] || ((c + fc) & 3) === 0 ? 1 : 0;
     depthA.fill(0); liqA.fill(0);
     const sharp = opts.sharp, bgR = bodyBg[0], bgG = bodyBg[1], bgB = bodyBg[2];
     for (let y = 0; y < H; y++) {
@@ -1846,6 +2231,11 @@ function ENGINE(env) {
     for (const s of sprites) {
       const c = Math.cos(s.a), sn = Math.sin(s.a), rot = s.a !== 0;
       for (let k = 0; k < s.n; k++) {
+        if(s.glyph || (rigid && s.uv && s.uv[k]>=0 && s.cm[k]===PAGE && s.hasTexture)){
+          const x=Math.round(s.x+c*s.dx[k]-sn*s.dy[k]),y=Math.round(s.y+sn*s.dx[k]+c*s.dy[k]);
+          if(x>=0&&x<W&&y>=0&&y<H){solid[y*W+x]=1;markDrawn(x,y);}
+          continue;
+        }
         scorch(s.cr[k], s.cg[k], s.cb[k], s.cl[k]);
         const col = rgb(SR * AMBL, SG * AMBL, SB * AMBL);
         for (let q = 0; q < (rot ? 2 : 1); q++) {
@@ -1928,6 +2318,8 @@ function ENGINE(env) {
     bodySequence=0;simulationSteps=0;
     const old = msg.remap && grid ? { W, H, grid, life, shade, colR, colG, colB, pristine, owner } : null;
     opts.materialAware = !!msg.materialAware; gen = msg.gen; W = msg.W; H = msg.H; N = W * H;
+    captured=new Set(msg.captured||[]);
+    rigid = msg.rigid && opts.materialAware ? createRigidWorld() : null;
     grid = msg.grid; colR = msg.colR; colG = msg.colG; colB = msg.colB; owner = msg.owner; layer = msg.layer; boxOf = msg.boxOf;
     boxCol = msg.boxCol; bodyBg = msg.bodyBg;
     life = new Uint8Array(N); shade = new Uint8Array(N); stamp = new Uint8Array(N); pristine = new Uint8Array(N); fv = new Uint8Array(N); moisture = new Uint8Array(N); textureSource = opts.materialAware ? new Int32Array(N).fill(-1) : null;
@@ -1935,7 +2327,7 @@ function ENGINE(env) {
     buriedLayers=new Map(msg.buriedLayers||[]);exposedLayers=new Map();
     initGrid = grid.slice();
     els = [null];
-    for (const e of msg.els) els.push({ cells: [], total: 0, lost: 0, children: e.children, thresh: e.thresh, isBox: e.isBox, structure:e.structure, anchor:e.anchor, material: e.material || 'legacy' });
+    for (const e of msg.els) els.push({ cells: [], total: 0, lost: 0, glyph:e.glyph, children: e.children, thresh: e.thresh, isBox: e.isBox, structure:e.structure, anchor:e.anchor, material: e.material || 'legacy' });
     for (let i = 0; i < N; i++) { const o = owner[i]; if (o && els[o]) els[o].cells.push(i); }
     for (let id = 1; id < els.length; id++) {const e=els[id];e.total=e.cells.length;e.supportY=e.cells.reduce((y,c)=>Math.max(y,(c/W)|0),-1);}
     boxGone = new Uint8Array(els.length + 1);
@@ -2020,7 +2412,7 @@ function ENGINE(env) {
     const counts = {};
     for (let i = 0; i < N; i++) counts[grid[i]] = (counts[grid[i]] || 0) + 1;
     let aw = 0; for (const v of awake) aw += v;
-    return { W, H, intensity:intensityScale()*.6, simulationSteps, bodies:opts.materialAware?sprites.map(s=>({id:s.bodyIdentity,parent:s.parentIdentity,material:s.material,mass:s.n*materialOf(s.material).density,x:s.x,y:s.y,vx:s.vx,vy:s.vy,angle:s.a,angularVelocity:s.va})):[], counts, structures: els.map((e,id)=>e?.structure?{id,group:e.structure,anchor:!!e.anchor,total:e.total,lost:e.lost,remaining:e.cells.reduce((n,i)=>n+(grid[i]===PAGE&&owner[i]===id?1:0),0)}:null).filter(Boolean), awake: aw, chunks: CW * CH, sprites: sprites.length, parts: parts.length, stepMs, renderMs, wind, bulbs: bulbs.map(b => [b.ox, b.cy]), sag: Array.from(sagExtra), released: els.filter(e => e === null).length };
+    return { W, H, displaced:rigid?.displaced, intensity:intensityScale()*.6, simulationSteps, bodies:opts.materialAware?sprites.map(s=>({id:s.bodyIdentity,glyph:s.glyph,strain:s.strain,damage:s.damage,wet:s.wet,parent:s.parentIdentity,material:s.material,mass:s.n*materialOf(s.material).density,x:s.x,y:s.y,vx:s.vx,vy:s.vy,angle:s.a,angularVelocity:s.va})):[], counts, structures: els.map((e,id)=>e?.structure?{id,group:e.structure,anchor:!!e.anchor,total:e.total,lost:e.lost,remaining:e.cells.reduce((n,i)=>n+(grid[i]===PAGE&&owner[i]===id?1:0),0)}:null).filter(Boolean), awake: aw, chunks: CW * CH, sprites: sprites.length, parts: parts.length, stepMs, renderMs, wind, bulbs: bulbs.map(b => [b.ox, b.cy]), sag: Array.from(sagExtra), released: els.filter(e => e === null).length };
   }
 
   // ---------- frame ----------
@@ -2039,7 +2431,7 @@ function ENGINE(env) {
         if (R() < 0.006) strike((R() * W) | 0, Math.min(H - 1, view.top + rr(60, Math.max(61, view.viewH))));
       }
       if (opts.rain > 0 && view.top < H) for (let n = 0; n < opts.rain; n++) { const x = (R() * W) | 0, i = view.top * W + x; if (grid[i] === E) set(x, view.top, WATER); }
-      windStep(); step(); heatStep(); heatEffects(); updateParts(); updateSprites(); checkReleases(); lightsReact();
+      windStep(); rigid?.cover(); step(); heatStep(); heatEffects(); updateParts(); if(rigid)rigid.solve();else updateSprites(); checkReleases(); lightsReact();
       if (!opts.floor) for (let x = 0, i = (H - 1) * W; x < W; x++, i++) { const m = grid[i]; if (m !== E && m !== SURF && m !== GLASS && m !== WIRE && m !== BULB && m !== PAGE) { grid[i] = E; wakeAt(i); } }   // falls out of the window
     }
     const t1 = performance.now();
@@ -2050,16 +2442,28 @@ function ENGINE(env) {
     stepMs = stepMs * 0.9 + (t1 - t0) * 0.1; renderMs = renderMs * 0.9 + (t2 - t1) * 0.1;
     let aw = 0; for (let c = 0; c < awake.length; c++) aw += awake[c];
     // Texture metadata is optional and only emitted for the material-aware renderer.
-    const textureFragments = textureSource ? sprites.filter(s=>s.uv).map(s=>({x:s.x,y:s.y,a:s.a,dx:s.dx,dy:s.dy,uv:s.uv,life:s.cl})) : [];
-    const textureDamage = opts.materialAware && textureSource ? Uint8Array.from(grid,(m,i)=>m===PAGE && textureSource[i]===i ? (life[i]<64 ? 0 : 2) : 1) : null;
-    const textureEmpty = [];
-    if(opts.materialAware) for(let i=0;i<N;i++) if(grid[i]===E && layer[i]) textureEmpty.push(i);
-    const textureScorch = [];
-    if(opts.materialAware && textureSource) for(let i=0;i<N;i++) if(grid[i]===PAGE && textureSource[i]===i && life[i]>=64) textureScorch.push(i,life[i]);
-    const textureSettled = [];
-    if(textureSource) for(let i=0;i<N;i++) if(grid[i]===PAGE && textureSource[i]>=0 && textureSource[i]!==i) textureSettled.push(i,textureSource[i],life[i]);
-    const out = { t: 'frame', exposedLayers:Array.from(exposedLayers).filter(([i,id])=>grid[i]===PAGE&&owner[i]===id), textureEmpty, textureScorch, textureSettled, textureFragments, textureDamage, gen, quiet: aw === 0 && !parts.length && !sprites.length && !bulbs.length, bufs: b, flash: opts.reduced ? Math.min(flash, 0.25) : flash, shake: opts.reduced ? 0 : shake, wind, events, fire: fireCount, lightsBottom, W, H, snowLights: opts.snowing ? bulbs.map(b => [b.cx, b.cy, b.col, b.br]) : [] };
-    env.post(out, [b.buf, b.lbuf, b.ov, b.heat, b.solid, ...(b.material ? [b.material] : [])]);
+    // Only omit geometry acknowledged by the current renderer generation.
+    const cached=new Map(msg.cached||[]);
+    const textureFragments=textureSource ? sprites.filter(s=>s.uv).map(s=>{
+      const pose={x:s.x,y:s.y,a:s.a,damage:s.damage};
+      if(s.glyph)return {...pose,glyph:s.glyph,n:s.n,originX:s.originX,originY:s.originY};
+      const id=s.bodyIdentity,revision=s.revision||0;
+      if(rigid && !s.damage && cached.get(id)===revision)return {...pose,id,revision};
+      return {...pose,id,revision,dx:s.dx,dy:s.dy,uv:s.uv,life:s.cl};
+    }) : [];
+    const textureDamage=textureSource ? new Uint8Array(N) : null;
+    const textureEmpty=[],textureScorch=[],textureSettled=[];
+    if(textureSource)for(let i=0;i<N;i++){
+      if(grid[i]===PAGE && textureSource[i]===i){
+        if(life[i]>=64){textureDamage[i]=2;textureScorch.push(i,life[i]);}
+      }else{
+        textureDamage[i]=1;
+        if(grid[i]===E && layer[i])textureEmpty.push(i);
+        if(grid[i]===PAGE && textureSource[i]>=0)textureSettled.push(i,textureSource[i],life[i]);
+      }
+    }
+    const out = { t: 'frame', sink:rigid?.sink, detached:rigid?els.flatMap((e,i)=>!e&&i?[i]:[]):undefined, exposedLayers:Array.from(exposedLayers).filter(([i,id])=>grid[i]===PAGE&&owner[i]===id), textureEmpty, textureScorch, textureSettled, textureFragments, textureDamage, gen, quiet: aw === 0 && !parts.length && !sprites.length && !bulbs.length, bufs: b, flash: opts.reduced ? Math.min(flash, 0.25) : flash, shake: opts.reduced ? 0 : shake, wind, events, fire: fireCount, lightsBottom, W, H, snowLights: opts.snowing ? bulbs.map(b => [b.cx, b.cy, b.col, b.br]) : [] };
+    env.post(out, [...(textureDamage?[textureDamage.buffer]:[]),b.buf, b.lbuf, b.ov, b.heat, b.solid, ...(b.material ? [b.material] : [])]);
     flash *= 0.7; shake *= 0.85;
   }
 

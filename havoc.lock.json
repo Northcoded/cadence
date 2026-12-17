@@ -1,10 +1,10 @@
 {
   "repository": "nickmackenzie1/havoc",
-  "revision": "946533e99d2ae96689857296d43f2b3ac744207c",
+  "revision": "ed4f87092914c577941a702b2a85cddad6370d30",
   "files": {
-    "elements-core.js": "ee68a0ee88b1425febb51b8569f038ee5d6f0b89",
-    "elements-engine.js": "c40930819dff9338880c257b0027af7128436bae",
-    "havoc-engine.js": "cc678fd73a383f9d67d08ee9dbc419c22fc75496",
+    "elements-core.js": "bb5baeb5378de0be5d61da193f43407ba75d2894",
+    "elements-engine.js": "fd64a37634907dadf9f733702eb3a89a6c1edf94",
+    "havoc-engine.js": "76e3ce9d159e7a449d00b969d63c186798a6ecf3",
     "havoc-fight.js": "a0f46aeda8dad3682f5861ce27f128aff0814982",
     "matter.min.js": "d401fc4566e72a98e632bc64c748414ffd1bf110"
   }
