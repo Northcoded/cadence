@@ -403,6 +403,8 @@
         const b = cellBox(r, clipOf(el.parentElement)); if (b.x1 <= b.x0 || b.y1 <= b.y0) continue;
         const id = newEl(0.2, true, materialOf(el, /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) ? 'glass' : el.tagName === 'BUTTON' ? 'plastic' : 'panel')); idOf.set(el, id); if(cfg.materialAware && el.hasAttribute('data-havoc-structure')) {els[id-1].structure=el.dataset.havocStructure;els[id-1].anchor=el.hasAttribute('data-havoc-anchor');}
         if(cfg.materialAware){
+          // A hairline divider is visible ink, not a load-bearing shelf.
+          els[id-1].divider=bgc[3]<.02 && !els[id-1].structure && sides.every(side=>side.w<=1);
           const w=b.rx1-b.rx0,h=b.ry1-b.ry0;
           if(w>0&&h>0&&w*h<=W*H){
             const hi=document.createElement('canvas');hi.width=Math.ceil(w*CELL*DPR);hi.height=Math.ceil(h*CELL*DPR);
@@ -638,7 +640,20 @@
     }
 
     /* ---------------- frames back from the engine ---------------- */
+    const SCORCH=Array.from({length:32},(_,k)=>{
+      const c=k/31,d=Math.max(0,c*1.7-.7),mix=(a,b)=>Math.round(a+(b-a)*d);
+      return `rgba(${mix(104,13)},${mix(56,9)},${mix(20,8)},${Math.min(.97,.1+c*1.25).toFixed(2)})`;
+    });
+    // Torn paper shows its pale inside; a crack catches the light. Kept per captured cell, so it travels with the piece.
+    const fray=new Map();
+    const drawFray=(ctx,i,x,y,size)=>{
+      const kind=fray.get(i);if(!kind)return;
+      const grain=((i*2654435761)>>>28)/15;
+      ctx.fillStyle=kind===1 ? `rgba(243,237,224,${(.3+.35*grain).toFixed(2)})` : `rgba(226,232,236,${(.16+.3*grain).toFixed(2)})`;
+      ctx.fillRect(x,y,size,size);
+    };
     function drawTextureFragments(frame){
+      for(let k=0;k<(frame.fray?.length||0);k+=2)if(!fray.has(frame.fray[k]))fray.set(frame.fray[k],frame.fray[k+1]);
       if(!textureCanvas||!textureMask||!textureAtlas)return;
       const g=textureCanvas.getContext('2d'), mask=textureMask.getContext('2d'), unit=CELL*DPR;
       g.clearRect(0,0,textureCanvas.width,textureCanvas.height);
@@ -653,7 +668,15 @@
         }
       }
       // Structural source holes must occlude the original DOM even when the low-resolution compositor is transparent.
-      if(frame.textureDamage && textureStructuralIds.size){
+      if(cfg.rigid && frame.textureDamage && textureStructuralIds.size){
+        // The compositor already paints the holes, with the light of any fire on them. Painting them again here
+        // would cut a dark silhouette out of the glow, so just hide what is completely gone.
+        const left=new Set();
+        for(let i=0;i<frame.textureDamage.length;i++)if(frame.textureDamage[i]!==1&&textureStructuralIds.has(textureOwners[i]))left.add(textureOwners[i]);
+        for(const t of textureAtlas)if(t.element&&textureStructuralIds.has(t.id)&&!left.has(t.id)&&!hiddenSources.has(t.element)){
+          hiddenSources.set(t.element,t.element.style.visibility);t.element.style.visibility='hidden';
+        }
+      }else if(frame.textureDamage && textureStructuralIds.size){
         g.fillStyle='rgb('+textureBackdrop.join(',')+')';
         const surviving=new Set();
         for(let i=0;i<frame.textureDamage.length;i++)if(frame.textureDamage[i]!==1&&textureStructuralIds.has(textureOwners[i]))surviving.add(textureOwners[i]);
@@ -668,10 +691,16 @@
           const i=scorch[k],t=byId.get(textureOwners[i]);if(!t)continue;
           const dx=(i%W)*unit,dy=Math.floor(i/W)*unit,sx=dx-t.x*unit,sy=dy-t.y*unit;
           if(sx<0||sy<0||sx>=t.canvas.width||sy>=t.canvas.height)continue;
-          g.save();g.beginPath();g.rect(dx,dy,unit,unit);g.clip();
+          if(cfg.rigid){   // the picture itself browns, then blackens
+            g.drawImage(t.canvas,sx,sy,unit,unit,dx,dy,unit,unit);
+            drawFray(g,scorch[k],dx,dy,unit);
+            g.fillStyle=SCORCH[scorch[k+1]>>3];g.fillRect(dx,dy,unit,unit);
+            continue;
+          }
           g.globalAlpha=Math.max(0,1-scorch[k+1]/255);
-          g.drawImage(t.canvas,sx,sy,unit,unit,dx,dy,unit,unit);g.restore();
+          g.drawImage(t.canvas,sx,sy,unit,unit,dx,dy,unit,unit);
         }
+        g.globalAlpha=1;
       }
       // Reveal captured underlying surfaces only where the foreground has been removed.
       let revealed=0;
@@ -687,6 +716,15 @@
         const dx=(i%W)*unit,dy=Math.floor(i/W)*unit,sx=dx-t.x*unit,sy=dy-t.y*unit;
         if(sx>=0&&sy>=0&&sx<t.canvas.width&&sy<t.canvas.height)g.drawImage(t.canvas,sx,sy,unit,unit,dx,dy,unit,unit);
       }
+      // A letter covers only part of its cells: draw the surface it was printed on first, or the gaps show the background.
+      const drawUnder=(ctx,i,dx,dy,size)=>{
+        for(const id of textureUnder?.get(i)||[]){
+          const t=byId.get(id);if(!t?.sourceRect)continue;
+          const sx=(i%W-t.x)*unit,sy=(Math.floor(i/W)-t.y)*unit;
+          if(sx>=0&&sy>=0&&sx<t.canvas.width&&sy<t.canvas.height)ctx.drawImage(t.canvas,sx,sy,unit,unit,dx,dy,size,size);
+        }
+      };
+      if(fray.size)for(const i of fray.keys())if(frame.textureDamage?.[i]===0)drawFray(g,i,(i%W)*unit,Math.floor(i/W)*unit,unit);
       let count=0;
       const settled=frame.textureSettled||[];
       for(let k=0;k<settled.length;k+=3){
@@ -713,8 +751,26 @@
         // only when strain or scorching changes the surface.
         active.add(s.id);
         let cached=fragmentCache.get(s.id);
+        // A burning piece shifts as it gets lighter: keep the bitmap where its first cell is.
+        const place=c=>g.drawImage(c.canvas,c.x+((s.ox-c.ox)||0)*unit,c.y+((s.oy-c.oy)||0)*unit);
+        if(cached && s.changes){
+          const q=cached.canvas.getContext('2d');q.setTransform(1,0,0,1,-cached.x,-cached.y);
+          for(let n=0;n<s.changes.length;n+=4){
+            const [i,life,lx,ly]=[s.changes[n],s.changes[n+1],s.changes[n+2],s.changes[n+3]];
+            const dx=Math.round((cached.ox+lx-.5)*unit-cached.x)+cached.x,dy=Math.round((cached.oy+ly-.5)*unit-cached.y)+cached.y;
+            q.clearRect(dx,dy,unit,unit);
+            if(i<0)continue;
+            const t=byId.get(textureOwners[i]);if(!t)continue;
+            const sx=(i%W-t.x)*unit,sy=(Math.floor(i/W)-t.y)*unit;
+            if(sx<0||sy<0||sx>=t.canvas.width||sy>=t.canvas.height)continue;
+            drawUnder(q,i,dx,dy,unit);q.drawImage(t.canvas,sx,sy,unit,unit,dx,dy,unit,unit);
+            drawFray(q,i,dx,dy,unit);
+            if(life){q.fillStyle=SCORCH[life>>3];q.fillRect(dx,dy,unit,unit);}
+          }
+          cached.revision=s.revision;
+        }
         if(cached && cached.revision===s.revision && cached.damage===s.damage){
-          g.drawImage(cached.canvas,cached.x,cached.y);
+          place(cached);
           count+=cached.drawn;g.restore();continue;
         }
         let ctx=g,drawn=0;
@@ -725,23 +781,40 @@
             t=Math.min(t,s.dy[k]);b=Math.max(b,s.dy[k]);
           }
           const canvas=document.createElement('canvas');
+          // An undamaged piece sits on whole cells. Keep them on whole pixels, or hairlines show between rows.
           canvas.width=Math.ceil((r-l+1)*unit);canvas.height=Math.ceil((b-t+1)*unit);
           const x=(l-.5)*unit,y=(t-.5)*unit;
           ctx=canvas.getContext('2d');ctx.translate(-x,-y);
-          cached={canvas,x,y,revision:s.revision,damage:s.damage};
+          cached={canvas,x,y,ox:s.ox,oy:s.oy,revision:s.revision,damage:s.damage};
           fragmentCache.set(s.id,cached);
         }
+        // Bent or split pieces have cells between pixels: overlap them slightly instead.
+        const whole=cached && s.whole, size=whole || !cfg.rigid ? unit : unit+.7;
         for(let k=0;k<s.uv.length;k++){
           const i=s.uv[k];if(i<0)continue;const t=byId.get(textureOwners[i]);if(!t)continue;
           const sx=(i%W-t.x)*unit,sy=(Math.floor(i/W)-t.y)*unit;
           if(sx<0||sy<0||sx>=t.canvas.width||sy>=t.canvas.height)continue;
-          ctx.drawImage(t.canvas,sx,sy,unit,unit,(s.dx[k]-.5)*unit,(s.dy[k]-.5)*unit,unit,unit);
-          if(s.life[k]){ctx.fillStyle='rgba(20,10,5,'+Math.min(.95,s.life[k]/255)+')';ctx.fillRect((s.dx[k]-.5)*unit,(s.dy[k]-.5)*unit,unit,unit);}drawn++;
+          const dx=whole ? Math.round((s.dx[k]-.5)*unit-cached.x)+cached.x : (s.dx[k]-.5)*unit;
+          const dy=whole ? Math.round((s.dy[k]-.5)*unit-cached.y)+cached.y : (s.dy[k]-.5)*unit;
+          if(cfg.rigid)drawUnder(ctx,i,dx,dy,size);
+          ctx.drawImage(t.canvas,sx,sy,unit,unit,dx,dy,size,size);
+          if(cfg.rigid)drawFray(ctx,i,dx,dy,size);
+          if(s.life[k]){ctx.fillStyle=cfg.rigid ? SCORCH[s.life[k]>>3] : 'rgba(20,10,5,'+Math.min(.95,s.life[k]/255)+')';ctx.fillRect(dx,dy,size,size);}drawn++;
          }
         if(cached){cached.drawn=drawn;g.drawImage(cached.canvas,cached.x,cached.y);}
         count+=drawn;g.restore();
       }
       for(const id of fragmentCache.keys())if(!active.has(id))fragmentCache.delete(id);
+      // pieces under water: seen through it, bluer the deeper they are
+      const under=frame.underWater;
+      if(under&&under.length){for(let k=0;k<under.length;k+=2){const i=under[k];g.fillStyle=`rgba(18,96,150,${Math.min(.6,.12+under[k+1]*.03).toFixed(2)})`;g.fillRect((i%W)*unit,Math.floor(i/W)*unit,unit,unit);}}
+      // flames and ash pass in front of the picture
+      const flying=frame.flying||[];
+      for(let k=0;k<flying.length;k+=2){
+        const i=flying[k],c=flying[k+1];
+        g.fillStyle='rgba('+(c&255)+','+(c>>8&255)+','+(c>>16&255)+','+((c>>>24)/255).toFixed(2)+')';
+        g.fillRect((i%W)*unit,Math.floor(i/W)*unit,unit,unit);
+      }
       api.textureStats={overlapCells:textureUnder?.size||0,revealedCells:revealed,emptyCells:frame.textureEmpty?.length||0,captures:textureAtlas.length,fragmentCells:count,maskWidth:textureMask.width,maskHeight:textureMask.height};
     }
     function onEngine(msg) {
@@ -973,6 +1046,7 @@
 
     const ICONS = {
       more: '<path d="m6 15 6-6 6 6"/>',
+      aim: '<circle cx="12" cy="12" r="7"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/>',
       tilt: '<rect x="7" y="3" width="10" height="18" rx="2" transform="rotate(-18 12 12)"/><path d="M3 20c2 1 5 1.5 8 1.5"/>',
       ignite: '<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/>',
       storm: '<path d="M6 16.33A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.2M13 11l-4 6h6l-4 6"/>',
@@ -993,6 +1067,9 @@
     :host{all:initial}
     *{box-sizing:border-box}
     canvas.sim{position:fixed;inset:0;cursor:crosshair;touch-action:none;pointer-events:auto}
+    canvas.sim.aim{cursor:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40' viewBox='0 0 40 40'><g fill='none' stroke='%23000' stroke-opacity='.55' stroke-width='3.5'><circle cx='20' cy='20' r='11'/><path d='M20 3v9M20 28v9M3 20h9M28 20h9'/></g><g fill='none' stroke='%23ff2b2b' stroke-width='1.6'><circle cx='20' cy='20' r='11'/><path d='M20 3v9M20 28v9M3 20h9M28 20h9'/></g><circle cx='20' cy='20' r='1.8' fill='%23ff2b2b'/></svg>") 20 20,crosshair}
+    .reticle{position:fixed;width:52px;height:52px;margin:-26px 0 0 -26px;pointer-events:none;background:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40' viewBox='0 0 40 40'><g fill='none' stroke='%23000' stroke-opacity='.55' stroke-width='3.5'><circle cx='20' cy='20' r='11'/><path d='M20 3v9M20 28v9M3 20h9M28 20h9'/></g><g fill='none' stroke='%23ff2b2b' stroke-width='1.6'><circle cx='20' cy='20' r='11'/><path d='M20 3v9M20 28v9M3 20h9M28 20h9'/></g><circle cx='20' cy='20' r='1.8' fill='%23ff2b2b'/></svg>") center/contain no-repeat;animation:reticle .45s ease-out forwards;filter:drop-shadow(0 0 4px rgba(255,40,40,.7))}
+    @keyframes reticle{from{transform:scale(1.5);opacity:0}25%{transform:scale(1);opacity:1}to{transform:scale(.85);opacity:0}}
     .hud{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);width:max-content;display:flex;align-items:center;gap:3px;padding:7px;border-radius:20px;max-width:calc(100vw - 20px);flex-wrap:wrap;justify-content:center;
          background:linear-gradient(180deg,rgba(28,28,36,.82),rgba(12,12,18,.9));backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);
          border:1px solid rgba(255,255,255,.1);box-shadow:0 0 0 1px rgba(0,0,0,.4),0 18px 50px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.08);
@@ -1019,29 +1096,53 @@
     .nm{display:none}
     .full{display:contents}
     .hud.unified{background:#1b201e;border:1px solid #4b504b;border-radius:13px;bottom:10px;box-shadow:0 8px 24px #0005}
-    .unified:not(.phone) .full,.unified.phone.open .full{display:grid;gap:6px;width:min(610px,calc(100vw - 42px))}
+    .unified:not(.phone) .full,.unified.phone.open .full{display:grid;gap:6px;width:min(740px,calc(100vw - 42px))}
     .unified [hidden]{display:none!important}
     .categories,.tooltray,.actions,.preferences{display:flex;gap:4px;align-items:center;justify-content:center;flex-wrap:wrap}
-    .categories button,.tooltray button[data-world],.unified summary,.unified details button{width:auto;height:28px;padding:0 9px;font:500 12px system-ui;border-radius:6px;cursor:pointer;color:#d1d5ce;white-space:nowrap}
+    .categories button,.tooltray button[data-world],.unified summary,.unified details button{width:auto;height:36px;padding:0 10px;font:600 14px system-ui;border-radius:6px;cursor:pointer;color:#d1d5ce;white-space:nowrap}
     .categories button[aria-pressed=true],.tooltray button.on{background:#394639;color:#d6efb0;box-shadow:none}
     .tooltray{padding:4px;border-block:1px solid #ffffff18}
-    .actions button,.tooltray button[data-id]{height:34px;width:31px}
+    .actions button,.tooltray button[data-id]{height:42px;width:42px}
     .selection{color:#c6e58b;font:600 12px system-ui;min-width:76px}
-    .unified summary{line-height:28px}
+    .unified summary{line-height:36px}
+    .unified button:focus-visible,.unified summary:focus-visible{outline:2px solid #d9ee9d;outline-offset:-2px}
+    .unified .categories,.unified .actions,.unified .tooltray{gap:7px}
+    .unified .tooltray button{min-width:42px;min-height:42px}
+    .unified .selection{font-size:14px}
     .unified details[open]{display:flex;flex-wrap:wrap;justify-content:center;width:100%}
     .preferences{gap:9px;font:12px system-ui;padding:6px}
     .preferences select{background:#343b35;color:#eee;border:1px solid #545a52;border-radius:5px;padding:4px;max-width:145px}
     .preferences [data-world-status]{max-width:290px;line-height:1.4}
     .unified .brand{display:none}
     .unified:not(.phone){max-height:54vh;overflow:auto}
+    /* desktop: the bar stands down the left edge, so the whole page is clear to aim at */
+    .hud.unified:not(.phone){left:12px;top:50%;bottom:auto;transform:translateY(-50%);width:224px;max-width:224px;max-height:calc(100vh - 24px);padding:8px;animation:riseL .4s cubic-bezier(.2,1.2,.3,1)}
+    @keyframes riseL{from{transform:translateY(-50%) translateX(-40px);opacity:0}}
+    .unified:not(.phone) .full{width:100%}
+    .unified:not(.phone) .categories{flex-direction:column;align-items:stretch;gap:2px}
+    .unified:not(.phone) .categories button{width:100%;box-sizing:border-box;place-items:center start;padding:0 10px}
+    .unified:not(.phone) .tooltray{justify-content:flex-start}
+    .unified:not(.phone) .actions,.unified:not(.phone) .preferences{justify-content:flex-start}
+    .unified:not(.phone) .size input{width:100%;flex:1}
+    .unified:not(.phone) .size{width:100%;box-sizing:border-box}
+    .unified:not(.phone) .preferences select{max-width:100%}
+    .unified:not(.phone) + .tip{left:264px;top:16px;bottom:auto;transform:none}
+    .hud.unified:not(.phone){transition:transform .28s cubic-bezier(.3,1.1,.4,1);padding-right:22px}
+    .hud.unified:not(.phone) .tuck{position:absolute;top:6px;right:2px;width:18px;height:28px;border-radius:6px}
+    .hud.unified:not(.phone) .tuck svg{width:14px;height:14px;transition:transform .28s}
+    .hud.unified.tucked:not(.phone){transform:translate(calc(-100% + 8px),-50%);cursor:pointer}
+    .hud.unified.tucked:not(.phone) .tuck svg{transform:rotate(180deg)}
+    .hud.unified.tucked:not(.phone) .full{visibility:hidden}
 
     @keyframes riseP{from{transform:translateY(40px);opacity:0}}
     .hud.phone{left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom));transform:none;width:auto;max-width:none;flex-direction:column;flex-wrap:nowrap;align-items:stretch;gap:0;padding:6px 8px 8px;border-radius:22px;animation:riseP .45s cubic-bezier(.2,1.2,.3,1)}
     .hud.phone .grab{width:38px;height:4px;border-radius:2px;background:rgba(255,255,255,.28);align-self:center;margin:0 0 6px}
     .hud.phone .mini{display:flex;align-items:center;gap:4px}
     .hud.phone .mini .gap{flex:1}
+    .hud.phone .mini .minisize{flex:1;display:flex;align-items:center;min-width:70px;padding:0 6px}
+    .hud.phone .mini .minisize input{width:100%;accent-color:#ff5a3c}
     .hud.phone .full{display:none}
-    .hud.phone.open .full{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-start;gap:4px;max-height:58vh;overflow:auto;margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.08)}
+    .hud.phone.open .full{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-start;gap:4px;max-height:46vh;overflow:auto;margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.08)}
     .hud.phone.open .mini [data-id=more] svg{transform:rotate(180deg)}
     .hud.phone button{width:56px;height:52px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;border-radius:13px}
     .hud.phone button svg{width:21px;height:21px}
@@ -1071,6 +1172,7 @@
       lights: '<b>Lights</b> · ' + LIGHT_MODES[S.lightMode] + ' (click to change)', look: S.sharp ? '<b>Look</b> · switch to all pixels' : '<b>Look</b> · switch to sharp',
       sound: S.sound ? 'Sound on' : 'Sound off', pause: S.paused ? 'Play · Space' : 'Pause · Space', reset: 'Rebuild the page and start over', close: 'Exit and restore · Esc' });
     function act(id) {
+      if (id === 'tuck') { const t = hud.classList.toggle('tucked'); hud.querySelector('.tuck')?.setAttribute('aria-label', t ? 'Bring the toolbar back' : 'Tuck the toolbar away'); try { sessionStorage.setItem('havoc-bar-tucked', t ? '1' : '0'); } catch (_) {} return; }
       if (id === 'more') { hud.classList.toggle('open'); return; }
       if (id === 'tilt') { window.CadenceTilt.set(!window.CadenceTilt.wanted()).then(syncHud); return; }
       if (id[0] === 't') { S.worldTool=null; S.tool = +id.slice(1); recent = [S.tool, ...recent.filter(t => t !== S.tool)].slice(0, 4); if (PHONE) hud.classList.remove('open'); }
@@ -1135,6 +1237,12 @@
       }
       controls.append(settings);
       full.replaceChildren(categories,tools,controls);
+      if(!PHONE){   // the bar can be tucked away into a slim tab at the edge, to reach what lies under it
+        const tuck=document.createElement('button');tuck.className='tuck';tuck.dataset.id='tuck';tuck.setAttribute('aria-label','Tuck the toolbar away');
+        tuck.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>';
+        hud.append(tuck);
+        try{if(sessionStorage.getItem('havoc-bar-tucked')==='1')hud.classList.add('tucked');}catch(_){}
+      }
       S.worldTool=['shoot',1];
       selectGroup(0);
       if(api.settingsPanel)settings.append(api.settingsPanel);
@@ -1158,18 +1266,20 @@
       if(cfg.rigid)organizeTools();
       if (PHONE) {   // swipe the bar up to open it, down to tuck it away
         let y0 = null;
-        hud.addEventListener('pointerdown', e => { y0 = e.clientY; });
+        hud.addEventListener('pointerdown', e => { y0 = e.target.closest('.minisize') ? null : e.clientY; });
         hud.addEventListener('pointerup', e => { if (y0 == null) return; const dy = e.clientY - y0; y0 = null; if (dy < -24) hud.classList.add('open'); else if (dy > 24) hud.classList.remove('open'); });
       }
       tipEl = document.createElement('div'); tipEl.className = 'tip';
       hud.addEventListener('click', e => {
+        if (hud.classList.contains('tucked') && !e.target.closest('.tuck')) { act('tuck'); e.stopPropagation(); return; }   // tucked: a click anywhere on the tab brings it back
         const b = e.target.closest('button'); if (!b) return; e.stopPropagation();
         if (b.dataset.mode) { if (b.dataset.mode === 'physics') { if(api.settingsPanel)api.settingsPanel.querySelector('[data-restore]').click();else stop(); dispatchEvent(new CustomEvent('havoc:mode', { detail: 'physics' })); } return; }
-        if(b.dataset.world){S.worldTool=({dent:['dent',1],fracture:['fracture',1],grab:['grab',1],shoot:['shoot',1],weight:['weight',1],sink:['sink',1],blast:['blast',1],pull:['force',-6],heat:['heat',1000],cut:['cut',1],drop:['drop',1]})[b.dataset.world];syncHud();return;}
+        if(b.dataset.world){S.worldName=b.dataset.world;S.worldLabel=b.textContent.trim()||S.worldLabel;if(PHONE)hud.classList.remove('open');S.worldTool=({dent:['dent',1],fracture:['fracture',1],grab:['grab',1],shoot:['shoot',1],weight:['weight',1],sink:['sink',1],blast:['blast',1],pull:['force',-6],heat:['heat',1000],cut:['cut',1],drop:['drop',1]})[b.dataset.world];syncHud();return;}
         if(/^t\d+$/.test(b.dataset.id)){S.worldTool=null;hud.querySelectorAll('[data-world]').forEach(n=>n.classList.remove('on'));}
         act(b.dataset.id);
       });
       hud.querySelector('.size input').addEventListener('input', e => { S.brush = +e.target.value; });
+      hud.addEventListener('input', e => { if (!e.target.closest('.minisize')) return; S.brush = +e.target.value; const big = hud.querySelector('.size input'); if (big) big.value = S.brush; });
       hud.querySelector('input.wind').addEventListener('input', e => setOpt('windBase', +e.target.value / 10));
       hud.addEventListener('pointerover', e => {
         const b = e.target.closest('button'); if (!b || !b.dataset.id || PHONE) return;
@@ -1186,9 +1296,12 @@
         const mini = hud.querySelector('.mini'), tt = id => TOOLS.find(t => t.id === id);
         if (!recent.includes(S.tool)) recent = [S.tool, ...recent].slice(0, 4);
         const cur = tt(S.tool), rec = recent.filter(id => id !== S.tool && tt(id)).slice(0, 3);
-        mini.innerHTML = (cur ? btn('t' + cur.id, cur.name, cur.color, '', cur.icon) : '') + rec.map(id => { const t = tt(id); return btn('t' + t.id, t.name, t.color, '', t.icon); }).join('')
-          + '<span class="gap"></span>' + btn('more', 'All tools', '#fff', '', ICONS.more) + btn('pause', 'Pause', '#fff', '', ICONS.pause) + btn('close', 'Exit', '#fff', '', ICONS.close);
+        // a physical tool in hand: it, and its size, stay on the bar so the page can be seen while aiming
+        const held = S.worldTool && S.worldName ? `<button data-world="${S.worldName}" class="on" style="--c:${S.worldName==='shoot'?'#ff3b30':'#fff'}" aria-label="${S.worldLabel||S.worldName}"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS.aim}</svg><span class="nm">${S.worldLabel||S.worldName}</span></button><label class="minisize"><input type="range" min="1" max="16" value="${S.brush}" aria-label="Size"></label>` : '';
+        mini.innerHTML = held + (held ? rec.concat(cur ? [cur.id] : []).slice(0, 1) : [cur?.id, ...rec]).filter(id => tt(id)).map((id, k) => { const t = tt(id); return btn('t' + t.id, t.name, t.color, '', t.icon); }).join('')
+          + (held ? '' : '<span class="gap"></span>') + btn('more', 'All tools', '#fff', '', ICONS.more) + btn('pause', 'Pause', '#fff', '', ICONS.pause) + btn('close', 'Exit', '#fff', '', ICONS.close);
       }
+      cv?.classList.toggle('aim',S.worldTool?.[0]==='shoot');
       hud.querySelectorAll('[data-world]').forEach(b=>{const k=({dent:'dent',fracture:'fracture',grab:'grab',shoot:'shoot',weight:'weight',sink:'sink',blast:'blast',pull:'force',heat:'heat',cut:'cut',drop:'drop'})[b.dataset.world];const on=S.worldTool?.[0]===k;b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on));});
       hud.querySelectorAll('button[data-id]').forEach(b => {
         const id = b.dataset.id;
@@ -1267,8 +1380,9 @@
       addEventListener('pointermove', onMouse, { passive: true });
       addEventListener('resize', onResize);
       if (!AMBIENT) {
-        cv.addEventListener('pointerdown', e => { down = true; holdN = 1; try { cv.setPointerCapture(e.pointerId); } catch (_) {} [px, py] = toGrid(e); if(S.worldTool){const [kind,power]=S.worldTool;api.worldEffect(kind,e.clientX,e.clientY,Math.max(18,S.brush*CELL*3),power);return;} if (S.tool === FIREWORK) q(['launch', px, py]); else if (S.tool === LIGHTNING) q(['strike', px, py]); else q(['paint', px, py, px, py, S.tool, S.brush]); });
+        cv.addEventListener('pointerdown', e => { down = true; holdN = 1; try { cv.setPointerCapture(e.pointerId); } catch (_) {} [px, py] = toGrid(e); if(S.worldTool){const [kind,power]=S.worldTool;if(kind==='cut'&&cfg.rigid){q(['slice',px,py,px,py]);return;}if(kind==='shoot'){const r=document.createElement('div');r.className='reticle';r.style.left=e.clientX+'px';r.style.top=e.clientY+'px';root.append(r);setTimeout(()=>r.remove(),500);}api.worldEffect(kind,e.clientX,e.clientY,Math.max(18,S.brush*CELL*3),power);return;} if (S.tool === FIREWORK) q(['launch', px, py]); else if (S.tool === LIGHTNING) q(['strike', px, py]); else q(['paint', px, py, px, py, S.tool, S.brush]); });
         cv.addEventListener('pointermove', e => { if (down && S.worldTool?.[0]==='grab') q(['worldEffect','drag',...toGrid(e),1,1]);
+          if (down && S.worldTool?.[0]==='cut') { const [x, y] = toGrid(e); if (Math.abs(x - px) + Math.abs(y - py) >= 1) { q(['slice', px, py, x, y]); px = x; py = y; } return; }
           if (!down || S.worldTool) return; const [x, y] = toGrid(e); if (S.tool !== FIREWORK && S.tool !== LIGHTNING) q(['paint', px, py, x, y, S.tool, S.brush]); px = x; py = y; });
         const up = () => { if(cfg.rigid)q(['worldEffect','letGo',0,0,1,1]); down = false; }; cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
         cv.addEventListener('contextmenu', e => e.preventDefault());
@@ -1293,6 +1407,9 @@
       textureAtlas=textureMask=textureCanvas=textureOwners=null;
       host && host.remove(); host = null; hud = null; cv = null; comp = null; flakes = []; cinematic.length=0;lensCanvas=null;
       if (port) { port.kill(); port = null; }   // a fresh engine next time
+      // unanswered questions would hang, or be answered by the next world
+      for (const w of [...statsWaiters.splice(0), ...countWaiters.values()]) w(null);
+      countWaiters.clear();
     }
     api.start = start; api.stop = stop;
     api.stats_ = () => new Promise(res => { if (!port) return res(null); statsWaiters.push(res); port.post({ t: 'stats' }); });
@@ -1358,10 +1475,10 @@
       removeSupport(x,y){q(['removeSupport',...cell(x,y)]);},
       fillBasin(x,y,right,bottom){q(['fillBasin',...cell(x,y),...cell(right,bottom)]);},
       labBounds(left,top,right,bottom) { const [x0,y0]=cell(left,top),[x1,y1]=cell(right,bottom);q(['labBounds',x0,y0,x1,y1]); },
-      worldEffect(kind,x,y,r,power=1) { const [cx,cy]=cell(x,y); if(kind==='sink')r=Math.max(r,180); if(kind==='shoot')r=Math.max(r,70); if(kind==='drop'){q(['dropAt',cx,cy,0,0]);return;} q(['worldEffect',kind,cx,cy,Math.ceil(r/CELL),power]); emitCinematic(kind,x,y,r,power); },
+      worldEffect(kind,x,y,r,power=1) { const [cx,cy]=cell(x,y); if(kind==='sink')r=Math.max(r,180); const size=r; if(kind==='shoot')r=70; /* the slider sizes the hole, not how far it looks for a word */ if(kind==='drop'){q(['dropAt',cx,cy,0,0]);return;} q(['worldEffect',kind,cx,cy,Math.ceil(r/CELL),power,kind==='shoot'?size/CELL:0]); emitCinematic(kind,x,y,r,power); },
       labSpeed(rate) { S.labFrameInterval=14/Math.max(.1,Math.min(1,rate)); },
       singleStep() { setOpt('paused',true); q(['singleStep']); },
-      dropAt(x,y,vx=0,vy=0) { const [cx,cy]=cell(x,y); q(['dropAt',cx,cy,vx,vy]); },
+      dropAt(x,y,vx=0,vy=0,spin=0) { const [cx,cy]=cell(x,y); q(['dropAt',cx,cy,vx,vy,spin]); },
       clearAt(x, y, r) { const [cx, cy] = cell(x, y); q(['clearAt', cx, cy, Math.ceil(r / CELL)]); },
       // how many cells of a material are inside a screen rect (async: the engine has the grid)
       // Cadence: how many fish are swimming (the deep-pool ecosystems)

@@ -106,10 +106,11 @@ function ENGINE(env) {
   let bodySequence=0, simulationSteps=0;
   function heat(j, t, k) {
     if (t === POWDER) { explode(j % W, (j / W) | 0, 4); return; }
-    if (t === PIXEL) { if (k >= 3 && R() < 0.5) { grid[j] = DRIP; life[j] = rr(90, 220); wakeAt(j); return; } if (R() < 0.01 * k) setI(j, EMBER, rr(30, 90)); else char(j, 5 * k); return; }
+    if (t === PIXEL) { if (rigid && moisture[j] > 30) { moisture[j]--; return; } if (k >= 3 && R() < 0.5) { grid[j] = DRIP; life[j] = rr(90, 220); wakeAt(j); return; } if (R() < 0.01 * k) setI(j, EMBER, rr(30, 90)); else char(j, 5 * k); return; }
     if (t === PLANT) { if (R() < 0.08 * k) setI(j, EMBER, rr(25, 60)); return; }
     const c = life[j] / 255;
     if (t === PAGE) {
+      if (shielded(j)) return;
       const material = els[owner[j]]?.material || 'legacy', p = PAGE_PROPERTIES[material] || PAGE_PROPERTIES.legacy;
       if (opts.materialAware) {
         const x=j%W,y=(j/W)|0;
@@ -132,13 +133,242 @@ function ENGINE(env) {
         char(j, Math.max(1, Math.round(1.5 * k * p[1])));
         if (life[j] < 95) return;
         if (material === 'plastic' && life[j] > 160 && R() < 0.015*k) { setI(j, DRIP, rr(90,220)); return; }
-        if (R() < 0.025 * k * p[0] * (life[j]/255)) setI(j, EMBER, rr(40,110));
+        if (R() < 0.025 * k * p[0] * (life[j]/255)) { setI(j, EMBER, rigid ? 24 : rr(40,110)); if (rigid) edge[j] = 1; }
         return;
       }
       if (material === 'plastic' && life[j] > 110 && R() < 0.04*k) { setI(j, DRIP, rr(90,220)); return; }
       if (R() < (0.012 + c * 0.14) * k * p[0]) setI(j, EMBER, rr(40, 110)); else char(j, 4 * k * p[1]);
     }
     else { if (R() < (0.006 + c * 0.06) * k) setI(j, EMBER, rr(140, 250)); else char(j, 2 * k); }
+  }
+  // Rigid worlds only: the page burns from an edge. Cells ahead of it brown, then blacken with distance; the edge
+  // itself glows for as long as it touches dry fuel, climbs faster than it sinks, and follows the grain of the fuel.
+  const flying = [], bodyGlow = [];
+  let fuel = null, edge = null;   // fuel: how readily each cell burns. edge: embers that were page
+  function growFuel() {
+    fuel = new Float32Array(N); edge = new Uint8Array(N);
+    for (const [size, weight] of [[14, 0.65], [5, 0.35]]) {
+      const w = Math.ceil(W / size) + 2, h = Math.ceil(H / size) + 2, knots = Float32Array.from({ length: w * h }, () => R());
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        const fx = x / size, fy = y / size, x0 = fx | 0, y0 = fy | 0, u = fx - x0, v = fy - y0, k = y0 * w + x0;
+        fuel[y * W + x] += weight * ((knots[k] * (1 - u) + knots[k + 1] * u) * (1 - v) + (knots[k + w] * (1 - u) + knots[k + w + 1] * u) * v);
+      }
+    }
+    for (let i = 0; i < N; i++) fuel[i] = 0.12 + 2.2 * fuel[i] * fuel[i] * fuel[i] * 2;
+  }
+  const grain = i => { const burnt = life[i]; setI(i, PIXEL, Math.min(210, burnt)); hole[i] = 1; };
+  // ---------- tearing and cracking ----------
+  // Paper rips along wandering, ragged lines. Cards, glass and stone crack in kinked lines from the point of impact,
+  // and the sectors between the cracks break out. Wood splinters along its grain. Metal only dents.
+  const SOFT = { paper: 1, ink: 1 }, RAG = { paper: [5, 13, 1.6], ink: [4, 11, 1.4], panel: [3, 11, 0.5], legacy: [3, 11, 0.5], plastic: [2.5, 12, 0.5], wood: [2, 6, 1.2], stone: [3.5, 8, 0.9], glass: [1.5, 17, 0.1], metal: [1, 12, 0.2] };
+  let lastShot = null;
+  const fray = [];   // [cell, kind] since the last frame: 1 torn paper, 2 the bright lip of a crack
+  const frayAt = (i, kind) => { if (i >= 0) fray.push(i, kind); };
+  // A crumb that comes off towards you: it drops in front of the page and lies where it lands.
+  function fling(x, y, cr, cg, cb, cx, cy, power, wait = 0) {
+    const dx = x - cx, dy = y - cy, d = Math.hypot(dx, dy) || 1, v = power * (0.3 + R()) * Math.max(0.15, 1 - d / 60);
+    const p = spark(x, y, dx / d * v + (R() - 0.5) * 0.5, dy / d * v - R() * 0.9, [cr, cg, cb], 900, 9);
+    if (p) p.y0 = y;
+    if (p && wait) { p.wait = wait; p.vx *= 0.15; p.vy = Math.max(0, p.vy * 0.1); }   // hangs in its place, then drops
+    return p;
+  }
+  // After a hit the torn edge keeps letting go of a pixel here and there for a couple of seconds.
+  let loose = [];
+  function shed() {
+    if (!loose.length) return;
+    const keep = [];
+    for (const [i, until] of loose) {
+      if (simulationSteps > until || grid[i] !== PAGE) continue;
+      const x = i % W, y = i / W | 0;
+      const open = grid[i - 1] === E || grid[i + 1] === E || grid[i - W] === E || grid[i + W] === E;
+      if (open && R() < 0.012) {
+        fling(x + 0.5, y + 0.5, colR[i], colG[i], colB[i], x, y - 1, 0.2);
+        setI(i, PIXEL); setI(i, E); hole[i] = 1;
+        for (const j of [i - 1, i + 1, i + W, i - W]) if (grid[j] === PAGE && R() < 0.35) keep.push([j, until]);
+      } else keep.push([i, until]);
+    }
+    loose = keep.length > 6000 ? keep.slice(-6000) : keep;
+  }
+  // An irregular offset along a line: [amplitude, distance between kinks, roughness]
+  function ragged(material) {
+    const [amp, span, rough] = RAG[material] || RAG.legacy, knots = new Map();
+    const knot = k => { if (!knots.has(k)) knots.set(k, (R() * 2 - 1) * amp); return knots.get(k); };
+    return t => { const k = Math.floor(t / span), u = t / span - k, f = Math.floor(t / 3) * 7919 + 5e6; return knot(k) * (1 - u) + knot(k + 1) * u + (rough ? knot(f) / amp * rough : 0); };
+  }
+  function cut(x, y, crumbs) {
+    x = Math.round(x); y = Math.round(y);
+    if (x < 0 || x >= W || y < 0 || y >= H) return;
+    const i = y * W + x;
+    if (grid[i] !== PAGE || els[owner[i]]?.material === 'metal') { if (grid[i] === E && layer[i] === 2) hole[i] = 1; return; }
+    const soft = SOFT[els[owner[i]]?.material];
+    // every cell that comes out falls as its own colour: near the hit it flies, further off it lets go a moment later
+    const far = Math.hypot(x - lastShot.x, y - lastShot.y);
+    if (R() < crumbs * Math.max(0.2, 1 - far / 40)) fling(x, y, colR[i], colG[i], colB[i], lastShot.x, lastShot.y, 1.6 * lastShot.energy);
+    else fling(x + 0.5, y + 0.5, colR[i], colG[i], colB[i], lastShot.x, lastShot.y, 0.3, 1 + (R() * (4 + far * 0.9)) | 0);
+    setI(i, PIXEL); setI(i, E); hole[i] = 1;   // through PIXEL: what lies under a picture goes with it
+    for (const [dx, dy] of N8) {
+      const j = i + dx + dy * W;
+      if (grid[j] !== PAGE || (soft && dx * 0.5 + dy < 0)) continue;   // paper peels: its pale inside shows on one side of the tear
+      if (!soft || R() < 0.6) frayAt(j, soft ? 1 : 2);
+      if (soft && R() < 0.15 && grid[j + dx + dy * W] === PAGE) frayAt(j + dx + dy * W, 1);
+      if (soft && loose.length < 6000) loose.push([j, simulationSteps + 90 + rr(0, 60)]);
+    }
+  }
+  function rip(x, y, angle, length, soft, width, crumbs) {
+    const path = [], heading = angle; let next = 0;
+    for (let d = 0; d < length; d += 0.7) {
+      if (soft) { if (d >= next) { next = d + 3 + R() * 7; angle = heading + (R() - 0.5) * 1.5; } }   // short jerks, always back to the same heading
+      else if (d >= next) { next = d + 6 + R() * 8; if (d) { angle += (R() - 0.5) * 1.1; if (R() < 0.22 && length - d > 10) rip(x, y, angle + (R() < 0.5 ? -0.8 : 0.8), (length - d) * 0.55, soft, 1, crumbs); } }
+      x += Math.cos(angle) * 0.7; y += Math.sin(angle) * 0.7;
+      const jag = soft ? (R() - 0.5) * 1.3 : 0, nx = -Math.sin(angle), ny = Math.cos(angle);
+      cut(x + nx * jag, y + ny * jag, crumbs); cut(x, y, crumbs);
+      for (let w = 1; w < width * (1 - d / length) * 1.7; w++) cut(x + nx * w, y + ny * w, crumbs);
+      path.push([x, y]);
+    }
+    return path;
+  }
+  function join(a, b, material, crumbs) {
+    const [ax, ay] = a, dx = b[0] - ax, dy = b[1] - ay, len = Math.hypot(dx, dy), off = ragged(material); if (len < 2) return;
+    let px = ax, py = ay;
+    for (let d = 0; d <= len; d += 0.6) {
+      const fade = Math.min(1, d / 6, (len - d) / 6), o = off(d) * fade, x = ax + dx * d / len - dy / len * o, y = ay + dy * d / len + dx / len * o;
+      for (let k = 0, n = Math.ceil(Math.max(Math.abs(x - px), Math.abs(y - py)) * 1.5) || 1; k <= n; k++) cut(px + (x - px) * k / n, py + (y - py) * k / n, crumbs);
+      px = x; py = y;
+    }
+  }
+  // The knife: a thin line cut along the drag. What it cuts out drops in its own colours; a part cut free falls away.
+  function slice(x0, y0, x1, y1) {
+    const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 2)), hit = new Set();
+    for (let k = 0; k <= n; k++) {
+      const x = Math.round(x0 + (x1 - x0) * k / n), y = Math.round(y0 + (y1 - y0) * k / n);
+      if (x < 0 || x >= W || y < 0 || y >= H) continue;
+      const i = y * W + x; if (grid[i] !== PAGE) continue;
+      const e = els[owner[i]] || els[boxOf[i]];
+      if (!e || e.glyph || e.bodyIdentity) continue;
+      if (e.material === 'metal' || e.material === 'stone') { char(i, 60); pristine[i] = 0; wakeAt(i); continue; }   // too hard: a scratch
+      lastShot = { x, y, step: simulationSteps, energy: 0.3 };
+      cut(x, y, 0.1);
+      hit.add(e);
+    }
+    for (const e of hit) e.checked = -1;
+  }
+  function wound(x, y, energy, crack = false) {
+    const id = owner[y * W + x] || 0, e = els[id] || els[boxOf[y * W + x]], material = e?.material;
+    if (!e || e.glyph || material === 'metal' || e.bodyIdentity) return false;
+    lastShot = { x, y, step: simulationSteps, energy };
+    const soft = !crack && !!SOFT[material], wood = !crack && material === 'wood', size = Math.sqrt(energy), crumbs = soft ? 0.55 : 0.4;
+    const rx = (soft ? 6 + R() * 3 : wood ? 8 : crack ? 1.6 : 3.5) * size, ry = wood ? 3 * size : rx, rim = Array.from({ length: 9 }, () => 0.65 + R() * 0.6);
+    for (let dy = -Math.ceil(ry * 1.3); dy <= ry * 1.3; dy++) for (let dx = -Math.ceil(rx * 1.3); dx <= rx * 1.3; dx++) {
+      const t = (Math.atan2(dy, dx) / 6.2832 + 1) % 1 * 9, k = t | 0, r = rim[k] * (1 - t + k) + rim[(k + 1) % 9] * (t - k);
+      if (Math.hypot(dx / rx, dy / ry) < r) cut(x + dx, y + dy, crumbs);
+    }
+    if (wood) for (const side of [0, Math.PI, R() < 0.5 ? 0 : Math.PI]) rip(x, y + (R() - 0.5) * ry * 1.6, side + (R() - 0.5) * 0.16, (14 + R() * 16) * size, false, 1, crumbs);
+    else {
+      const n = soft ? 3 + rr(0, 2) : 5 + rr(0, 3), start = R() * 6.283;
+      const paths = Array.from({ length: n }, (_, k) => rip(x, y, start + (k + (R() - 0.5) * 0.5) * 6.283 / n, (soft ? 30 + R() * 34 : 28 + R() * 46) * size, soft, soft ? 2 : 1, crumbs));
+      const at = (path, d) => path[Math.min(path.length - 1, Math.max(0, d / 0.7 | 0))];
+      if (soft) for (let k = rr(0, n), m = rr(2, n); m > 0; m--, k++) { const p = paths[k % n], q = paths[(k + 1) % n]; join(at(p, p.length * 0.7 * 0.62), at(q, q.length * 0.7 * 0.62), material, crumbs); }
+      else for (const [from, to, chance] of [[8, 15, 0.75], [20, 32, 0.4]]) {
+        const d = (from + R() * (to - from)) * size;
+        for (let k = 0; k < n; k++) if (R() < chance) join(at(paths[k], d), at(paths[(k + 1) % n], d), material, crumbs);
+      }
+    }
+    for (let k = 0; k < 10 * size; k++) spark(x, y, (R() - 0.5) * 2.4, -R() * 1.6, [colR[y * W + x], colG[y * W + x], colB[y * W + x]], rr(25, 60), 7);
+    e.checked = -1;
+    events.push(['crack']);
+    return true;
+  }
+  // A shot through paper or a card: a hole the size of the brush, its pixels dropping out, the lip glowing and creeping a
+  // little way outwards before it goes out (a damp ring further off, invisible, stops it). False where it cracks instead.
+  function burnHole(x, y, rad) {
+    const at = y * W + x, e = els[owner[at]] || els[boxOf[at]], material = e?.material;
+    if (grid[at] !== PAGE || !e || e.glyph || e.bodyIdentity || material === 'metal' || material === 'glass' || material === 'stone') return false;
+    lastShot = { x, y, step: simulationSteps, energy: 1 };
+    const rim = Array.from({ length: 11 }, () => 0.75 + R() * 0.45), reach = Math.ceil(rad * 1.25 + 8);
+    const stop = 3 + rad * 0.45;   // how far the fire may creep
+    for (let dy = -reach; dy <= reach; dy++) for (let dx = -reach; dx <= reach; dx++) {
+      const cx = x + dx, cy = y + dy; if (cx < 0 || cx >= W || cy < 0 || cy >= H) continue;
+      const i = cy * W + cx; if (grid[i] !== PAGE) continue;
+      const d = Math.hypot(dx, dy), t = (Math.atan2(dy, dx) / 6.2832 + 1) % 1 * 11, q = t | 0;
+      const lip = Math.max(1, rad * (rim[q] * (1 - t + q) + rim[(q + 1) % 11] * (t - q)));
+      const burnable = materialOf(els[owner[i]]?.material).burn > 0.3;
+      if (d <= lip) {
+        const sc = d > lip - 1.6 ? 0.82 : 1;   // the lip is a little scorched
+        if (d < lip * 0.5) fling(cx + 0.5, cy + 0.5, colR[i] * sc, colG[i] * sc, colB[i] * sc, x, y, 1.4);
+        else fling(cx + 0.5, cy + 0.5, colR[i] * sc, colG[i] * sc, colB[i] * sc, x, y, 0.3, 1 + (R() * (3 + d * 1.5)) | 0);
+        setI(i, PIXEL); setI(i, E); hole[i] = 1; pristine[i] = 0;
+      } else if (d <= lip + 1.3 && burnable) { setI(i, EMBER, 24); edge[i] = 1; pristine[i] = 0; wakeAt(i); }
+      else if (d <= lip + 4) { char(i, 40 + 150 * (1 - (d - lip) / 4)); pristine[i] = 0; wakeAt(i); }
+      if (burnable && d > lip + stop && d <= lip + stop + 4) shieldCell(i, 1500);
+    }
+    for (let k = 0; k < 6 + rad; k++) spark(x, y, (R() - 0.5) * 2, -R() * 1.4, [255, 150 + R() * 80, 60], rr(10, 30));
+    e.checked = -1;
+    events.push(['crack']);
+    return true;
+  }
+  // A ring a shot's fire may not cross: for a while these cells neither heat up nor catch (a damp ring dried out in the heat).
+  let shield = null;
+  function shieldCell(i, steps) { if (!shield || shield.length !== N) shield = new Uint32Array(N); shield[i] = Math.max(shield[i], simulationSteps + steps); }
+  const shielded = j => shield !== null && shield[j] > simulationSteps;
+  const burns = j => grid[j] === PAGE && materialOf(els[owner[j]]?.material).burn > 0.3 && moisture[j] < 60 && !shielded(j);
+  function burnEdge(i, x, y) {
+    fireCount++;
+    heatTo(x, y, 260, 0.02);
+    let feeding = false;
+    // Water puts it out from a few cells away: it spits steam that would otherwise shield the edge. The paper around it is soaked.
+    for (let k = 0; k < 2; k++) {
+      const nx = x + rr(-6, 7), ny = y + rr(-6, 7);
+      if (nx >= 0 && nx < W && ny >= 0 && ny < H && grid[ny * W + nx] === WATER) {
+        if (R() < 0.3) setI(ny * W + nx, STEAM, rr(60, 140));
+        for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) { const q = (y + dy) * W + x + dx; if (x + dx >= 0 && x + dx < W && q >= 0 && q < N && grid[q] === PAGE) moisture[q] = Math.min(255, moisture[q] + 90); }
+        setI(i, E); edge[i] = 0; hole[i] = 1; return;
+      } }
+    for (const [dx, dy] of N8) {
+      const nx = x + dx, ny = y + dy; if (nx < 0 || nx >= W || ny < 0 || ny >= H) continue;
+      const j = ny * W + nx, t = grid[j];
+      if (t === WATER) { setI(j, STEAM, rr(100, 200)); set(x, y, SMOKE, rr(40, 90)); edge[i] = 0; return; }
+      if (t === PAGE) feeding ||= burns(j);
+      else if (R() < 0.05) {
+        if (t === WOOD || t === PLANT || t === POWDER || t === PIXEL) heat(j, t, 2);
+        else if (t === OIL) setI(j, FIRE, rr(30, 60));
+        else if (t === ICE || t === SNOW) setI(j, WATER);
+      }
+    }
+    if (feeding) life[i] = 24;
+    else if (life[i] <= 1) {
+      if (R() < 0.16) setI(i, PIXEL, rr(120, 215)); else setI(i, E);
+      edge[i] = 0; hole[i] = 1;
+      // where a letter or a crumb has already left, the paper behind it has gone too
+      for (const j of [i - 1, i + 1, i - W, i + W, i - 2, i + 2, i - 2 * W, i + 2 * W]) if (j >= 0 && j < N && grid[j] !== PAGE) hole[j] = 1;
+      if (R() < 0.3) spark(x, y, (R() - 0.5) * 0.4, -0.2 - R() * 0.5, R() < 0.5 ? [74, 70, 68] : [38, 35, 34], rr(50, 130), 7);
+      return;
+    } else life[i] -= 1 + (R() * 1.6 | 0);
+    // the cell it catches next
+    const j = randN(x, y);
+    if (j >= 0 && grid[j] === PAGE) {
+      if (!burns(j)) { if (R() < 0.3 && !shielded(j)) heat(j, PAGE, 2); }
+      else if (life[j] < 150) char(j, 24);
+      else {
+        const up = j < i - 1 ? 1.7 : j > i + 1 ? 0.6 : 1;
+        if (R() < 0.1 * up * fuel[j] * materialOf(els[owner[j]].material).burn * Math.sqrt(intensityScale())) { setI(j, EMBER, 24); edge[j] = 1; }
+      }
+      pristine[j] = 0; wakeAt(j);
+    }
+    // browning ahead of the edge
+    for (let k = 0; k < 5; k++) {
+      const a = R() * 6.283, d = 1 + 9 * R() * R(), nx = Math.round(x + Math.cos(a) * d), ny = Math.round(y + Math.sin(a) * d);
+      if (nx < 0 || nx >= W || ny < 0 || ny >= H) continue;
+      const q = ny * W + nx; if (!burns(q)) continue;
+      const most = 215 * Math.pow(Math.max(0, 1 - d / 10.5), 1.2) * (0.75 + fuel[q] * 0.3);
+      if (life[q] < most) { life[q] = Math.min(most, life[q] + 14); pristine[q] = 0; }
+    }
+    if (feeding && y > 0 && !opts.reduced) {
+      const open = grid[i - W] === E;
+      if (R() < 0.05) spark(x + R(), y, (R() - 0.5) * 0.3 + wind * 0.2, -0.35 - R() * 0.75, [255, 170, 60], rr(8, 20), 8);
+      if (open && R() < 0.05) set(x, y - 1, FIRE, rr(8, 22));
+      if (R() < 0.0012) spark(x, y - 1, (R() - 0.5) * 1.4, -0.8 - R(), [255, 160, 70], rr(25, 55), 8);
+      if (R() < 0.006) { const q = i - W; if (grid[q] === E) set(x, y - 1, SMOKE, rr(40, 100)); }
+    }
   }
   function melt(j, a) { life[j] = Math.min(255, life[j] + a); if (life[j] >= 200 && R() < 0.3) set(j % W, (j / W) | 0, GLASS, 255); }
 
@@ -155,7 +385,24 @@ function ENGINE(env) {
   // hard, it and a little of the surface around it jump up as droplets (kind 6 sparks) that come down as water again.
   let fv = null;
   function drop(x, y, vx, vy) { return spark(x + 0.5, y + 0.5, vx, vy, [92, 150, 235], 240, 6); }
+  // Ripples: a height for every column of the screen, travelling sideways and dying away. Only drawn on water surfaces.
+  let waveH = null, waveV = null, waveOn = 0;
+  function ripple(x, amp) {
+    if (!rigid) return;
+    if (!waveH || waveH.length !== W) { waveH = new Float32Array(W); waveV = new Float32Array(W); }
+    for (let k = -4; k <= 4; k++) { const c = x + k; if (c > 0 && c < W - 1) waveV[c] -= amp * Math.exp(-k * k / 6); }
+    waveOn = 240;
+  }
+  function stepWaves() {
+    if (!waveOn || !waveH) return; waveOn--;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let x = 1; x < W - 1; x++) waveV[x] = (waveV[x] + (waveH[x - 1] + waveH[x + 1] - 2 * waveH[x]) * 0.22 - waveH[x] * 0.012) * 0.985;
+      for (let x = 1; x < W - 1; x++) waveH[x] += waveV[x];
+    }
+    if (!waveOn) { waveH.fill(0); waveV.fill(0); }
+  }
   function splashAt(i, x, y, v) {
+    if (rigid) ripple(x, Math.min(3, v * 0.08));
     if (R() > 0.4 || (opts.materialAware && R() > 0.25)) return;
     const k = Math.min(1, (v - 6) / 18), n = opts.materialAware ? 1 : 1 + ((k * 3) | 0);
     if(rigid?.sealed){
@@ -184,7 +431,7 @@ function ENGINE(env) {
   }
   function liquid(i, x, y, m, spread) {
     if (fall(i, m, x, y + 1)) { if (m === WATER && fv) { const j = i + W; if (grid[j] === WATER) { fv[j] = fv[i] < 250 ? fv[i] + 1 : 250; fv[i] = 0; } } return; }
-    if (m === WATER && fv && fv[i]) { const v = fv[i]; fv[i] = 0; if (v > (opts.materialAware ? 24 : 7)) { splashAt(i, x, y, v); if (grid[i] !== WATER) return; } }
+    if (m === WATER && fv && fv[i]) { const v = fv[i]; fv[i] = 0; if (rigid && v > 3 && grid[i - W] !== WATER) ripple(x, Math.min(1.6, v * 0.06)); if (v > (opts.materialAware ? 24 : 7)) { splashAt(i, x, y, v); if (grid[i] !== WATER) return; } }
     // tilted: water on top climbs toward the low side, so the surface leans and the pool piles up there
     const tl = opts.tilt || 0;
     if (Math.abs(tl) > 0.15 && y > 0 && grid[i - W] === E && R() < (Math.abs(tl) - 0.1) * 0.6) {
@@ -199,6 +446,15 @@ function ENGINE(env) {
     // Under tilt, do not undo the gravity bias by flowing uphill when blocked.
     if (Math.abs(tl) <= 0.15 && (x + dir < 0 || x + dir >= W || grid[i + dir] !== E)) dir = -dir;
     if (Math.abs(tl) > 0.15) dir = tl > 0 ? 1 : -1;
+    else if (rigid && m === WATER) {
+      // Settled water keeps still: it moves sideways only towards somewhere it can fall, and otherwise just now and then.
+      let open = false;
+      for (const dd of [dir, -dir]) {
+        for (let s = 0, nx = x; s < spread; s++) { nx += dd; if (nx < 0 || nx >= W) break; const j = y * W + nx; if (grid[j] !== E) break; if (y + 1 < H && grid[j + W] === E) { open = true; break; } }
+        if (open) { dir = dd; break; }
+      }
+      if (!open && R() > (grid[i - W] === E ? 0.18 : 0.04)) return;   // the top layer still levels out, slowly
+    }
     let ci = i, cx = x;
     for (let s = 0; s < spread; s++) {
       const nx = cx + dir;
@@ -448,6 +704,94 @@ function ENGINE(env) {
       grid[src] = E; life[src] = 0; wakeAt(src); lvMoves++;
     }
   }
+  // Rigid worlds only. levelStep's short search can't see across a wide pool, so a displaced hump stayed for minutes.
+  // Flood the whole body of water and move its highest surface cells onto its lowest ones: nothing is added or lost.
+  let poolSeen = null, poolQ = null, poolGen = 0, poolCalm = false;
+  function levelPool() {
+    if (Math.abs(opts.tilt || 0) > 0.1 || simulationSteps % (poolCalm ? 15 : 2)) return;
+    if (!poolSeen || poolSeen.length !== N) { poolSeen = new Uint32Array(N); poolQ = new Int32Array(N); poolGen = 0; }
+    let src = -1;
+    for (let n = 0; n < 300 && src < 0; n++) { const i = (R() * N) | 0; if (grid[i] === WATER) src = i; }
+    if (src < 0) { poolCalm = true; return; }
+    poolGen++;
+    const tops = []; let head = 0, tail = 0;
+    const visit = i => { if (grid[i] === WATER && poolSeen[i] !== poolGen) { poolSeen[i] = poolGen; poolQ[tail++] = i; } };
+    visit(src);
+    while (head < tail) {
+      const i = poolQ[head++], x = i % W;
+      if (x > 0) visit(i - 1);
+      if (x < W - 1) visit(i + 1);
+      if (i + W < N) visit(i + W);
+      if (i >= W) { visit(i - W); if (grid[i - W] === E) tops.push([((i / W) | 0) + R() * 0.9, i]); }
+    }
+    tops.sort((a, b) => a[0] - b[0]);
+    let moves = 0;
+    // Water thrown up by a floating body runs off its top, back into the pool around it.
+    const level = tops.length ? tops[tops.length >> 1][0] | 0 : 0;
+    for (const i of rigid.footprint) {
+      if (moves >= 48 || tops.length < 2) break;
+      if (grid[i] !== SURF || i < 4 * W || grid[i - W] !== WATER) continue;
+      let j = i - W; while (i - j < 3 * W && grid[j - W] === WATER) j -= W;
+      if (grid[j - W] !== E || ((j / W) | 0) >= level) continue;
+      const to = tops.pop()[1] - W;
+      if (grid[to] === E && to !== j - W) { swap(j, to); moves++; }
+    }
+    for (let hi = 0, lo = tops.length - 1; hi < lo && moves < 48; hi++, lo--) {
+      if ((tops[lo][0] | 0) - (tops[hi][0] | 0) < 2) break;
+      swap(tops[hi][1], tops[lo][1] - W); moves++;
+    }
+    poolCalm = !moves;
+  }
+  // Rigid worlds only: a lump of ice that nothing holds up falls in one piece. Ice touching the page, a wire or
+  // the stage stays (icicles, frost); ice on water floats where it is.
+  let iceFalling = false, iceSpeed = 0, iceSeen = null;
+  // Water sinks into the crumbs and ash under it, down to the page below, and puts out what glows in there.
+  function soak() {
+    if (simulationSteps % 4) return;
+    for (let i = W; i < N; i++) {
+      if (grid[i - W] !== WATER) continue;
+      const t = grid[i]; if (t !== PIXEL && t !== ASH && t !== EMBER && t !== PAGE) continue;
+      for (let j = i, d = 0, page = 0; j < N && d < 60 && page < 4; j += W, d++) {
+        const m = grid[j];
+        if (m === EMBER) { if (R() < 0.5) { edge[j] = 0; hole[j] = 1; setI(j, PIXEL, rr(170, 215)); colR[j] = 70; colG[j] = 62; colB[j] = 56; if (R() < 0.25) spark(j % W, i / W | 0, 0, -0.5, [190, 195, 200], rr(20, 50), 7); } }
+        else if (m === PAGE) page++;
+        else if (m !== PIXEL && m !== ASH && m !== WATER && m !== E && !gas[m]) break;
+        if (m !== E) moisture[j] = Math.min(255, moisture[j] + 70);
+      }
+    }
+    for (let k = N >> 6; k > 0; k--) { const j = (R() * N) | 0; if (moisture[j]) moisture[j] = Math.max(0, moisture[j] - 12); }   // and it dries again
+  }
+  function iceStep() {
+    if (!iceFalling && simulationSteps % 12) return;
+    if (!iceSeen || iceSeen.length !== N) iceSeen = new Uint8Array(N);
+    const lumps = [];
+    for (let i0 = grid.indexOf(ICE); i0 >= 0; i0 = grid.indexOf(ICE, i0 + 1)) {
+      if (grid[i0] !== ICE || iceSeen[i0]) continue;
+      const lump = [i0]; iceSeen[i0] = 1; let held = false;
+      for (let q = 0; q < lump.length; q++) {
+        const i = lump[q], x = i % W;
+        if (i + W >= N) held = true;
+        for (const j of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i - W, i + W]) {
+          if (j < 0 || j >= N) continue;
+          const t = grid[j];
+          if (t === ICE) { if (!iceSeen[j]) { iceSeen[j] = 1; lump.push(j); } }
+          else if (t !== E && !gas[t] && (j === i + W || !(fluid[t] || t === SNOW))) held = true;
+        }
+      }
+      if (!held) lumps.push(lump);
+      else for (const i of lump) iceSeen[i] = 2;
+    }
+    iceSeen.fill(0);
+    iceFalling = lumps.length > 0;
+    iceSpeed = iceFalling ? Math.min(6, iceSpeed + 0.12) : 0;
+    for (const lump of lumps) {
+      lump.sort((a, b) => b - a);
+      for (let n = Math.max(1, Math.round(iceSpeed)); n > 0; n--) {
+        if (lump.some(i => i + W >= N || (grid[i + W] !== E && grid[i + W] !== ICE && !gas[grid[i + W]]))) break;
+        for (let k = 0; k < lump.length; k++) { swap(lump[k], lump[k] + W); lump[k] += W; }
+      }
+    }
+  }
   // Cadence (2026-11-20): Havoc's fan. A cone of air from (x, y) along (dx, dy): loose matter in it (fire, smoke, snow,
   // sand, water, ash, pixels, burnt page) is pushed a cell along, more often near the fan; flying sparks speed up.
   let gusts = [];
@@ -482,7 +826,7 @@ function ENGINE(env) {
     fireCount = 0;
     if (sinks.length) sinkStep();
     if (gusts.length) gustStep();
-    ecoStep(); fishStep(); frogStep(); levelStep();
+    ecoStep(); fishStep(); frogStep(); if (rigid) { levelPool(); iceStep(); soak(); shed(); } else levelStep();
     for (let y = H - 1; y >= 0; y--) {
       const rowC = (y >> CS) * CW;
       for (let kc = 0; kc < CW; kc++) {
@@ -598,11 +942,12 @@ function ENGINE(env) {
               break;
             }
             case EMBER: {
+              if (rigid && edge[i]) { burnEdge(i, x, y); break; }
               fireCount++;
               if (life[i] <= 1) { if (R() < 0.3) set(x, y, ASH); else grid[i] = E; break; }
               life[i]--;
               heatTo(x, y, 600, 0.03);
-              if (R() < 0.45) {
+              if (R() < (opts.materialAware ? .16 : .45)) {
                 const d = UP5[(R() * 5) | 0], nx = x + d[0], ny = y + d[1];
                 if (nx >= 0 && nx < W && ny >= 0 && grid[ny * W + nx] === E) {
                   if (R() < 0.05) set(nx, ny, SMOKE, rr(60, 150)); else set(nx, ny, FIRE, rr(10, 30));
@@ -753,15 +1098,25 @@ function ENGINE(env) {
     radialImpulse(cx,cy,r*2,5);
     shake = Math.min(14, shake + r * 1.2); flash = Math.max(flash, 0.12);
     events.push(['explode', r]);
-    const cells = [];
-    for (let dy = -r - 3; dy <= r + 3; dy++) for (let dx = -r - 3; dx <= r + 3; dx++) {
+    const cells = [], rim = Array.from({ length: 11 }, () => 0.72 + R() * 0.42);
+    for (let dy = -Math.ceil(r * 1.15) - 3; dy <= r * 1.15 + 3; dy++) for (let dx = -Math.ceil(r * 1.15) - 3; dx <= r * 1.15 + 3; dx++) {
       const x = cx + dx, y = cy + dy; if (x < 0 || x >= W || y < 0 || y >= H) continue;
-      const d = Math.hypot(dx, dy); if (d <= r + 3) cells.push([d, x, y, dx, dy]);
+      const d = Math.hypot(dx, dy); if (d <= r * 1.15 + 3) cells.push([d, x, y, dx, dy]);
     }
     cells.sort((a, b) => b[0] - a[0]);
     for (const [d, x, y, dx, dy] of cells) {
       const i = y * W + x, m = grid[i];
       if (m === WIRE || m === BULB || m === SURF) continue;
+      if (rigid && m === PAGE && d > r * 0.35 && els[owner[i]]?.material !== 'metal') {
+        // a picture bursts into its own pixels out to a ragged edge: the inner ones scorched by the flash, the outer ones as they were
+        const t0 = (Math.atan2(dy, dx) / 6.2832 + 1) % 1 * 11, q = t0 | 0, edge = r * (rim[q] * (1 - t0 + q) + rim[(q + 1) % 11] * (t0 - q));
+        if (d <= edge) {
+          const t = Math.min(1, (edge - d) / (edge * 0.65)), k = 1 - 0.45 * t;
+          fling(x + 0.5, y + 0.5, colR[i] * k + 12 * t, colG[i] * k, colB[i] * k, cx, cy, 2.2 + 2.2 * t);
+          setI(i, PIXEL); setI(i, E); hole[i] = 1; pristine[i] = 0;
+        } else if (d <= edge + 2.5) { char(i, 30 + (edge + 2.5 - d) * 20); pristine[i] = 0; if (loose.length < 6000) loose.push([i, simulationSteps + 120]); }
+        continue;
+      }
       if (d <= r) {
         if (m === POWDER) set(x, y, FIRE, rr(10, 30));
         else if (m === E) { if (d < r * 0.75 && R() < 0.7) set(x, y, FIRE, rr(6, 22)); }
@@ -800,6 +1155,27 @@ function ENGINE(env) {
     for (let n = 0; n < parts.length; n++) {
       const p = parts[n];
       p.life--;
+      if (p.kind === 9) {   // a crumb in front of the page: only the floor, or whatever lies loose, stops it
+        if (p.wait > 0) { p.wait--; out.push(p); continue; }
+        p.vy += 0.08; p.vx *= 0.992; p.x += p.vx; p.y += p.vy;
+        const x = p.x | 0, y = p.y | 0; if (x < 0 || x >= W) continue;
+        if (y < 0) { out.push(p); continue; }
+        const m = y < H ? grid[y * W + x] : SURF;
+        // once clear of where it came from, it settles on the first ledge below: an open cell with something under it
+        if (rigid && m === E && y > (p.y0 ?? -1) + 2 && y + 1 < H && !hole[y * W + x]) {
+          const u = grid[(y + 1) * W + x];
+          if (u !== E && !gas[u] && u !== FIRE && u !== EMBER && u !== WATER && u !== WIRE) { landPixel(p); continue; }
+        }
+        if (y >= H - 1 || (m !== E && m !== PAGE && !gas[m] && m !== FIRE && m !== EMBER && m !== WIRE)) { p.y = Math.min(p.y, H - 1); landPixel(p); } else if (p.life > 0) out.push(p);
+        continue;
+      }
+      if (p.kind >= 7) {   // ash (7) and flames (8) pass in front of the page
+        if (p.life <= 0) continue;
+        if (p.kind === 7) { p.vx += swirl(p.x, p.y) * 0.02 + wind * 0.003; p.vy += 0.006; p.vx *= 0.97; } else { p.vx += swirl(p.x * 2, p.y * 2) * 0.05; p.vy *= 0.985; }
+        p.x += p.vx; p.y += p.vy;
+        if (p.x >= 0 && p.x < W && p.y >= 0 && p.y < H) out.push(p);
+        continue;
+      }
       if (p.kind === 1) { spark(p.x, p.y + 1, (R() - 0.5) * 0.4, 0.3 + R() * 0.5, [255, 190, 90], rr(6, 14)); p.vx += wind * 0.01; }
       else if (p.kind === 5 || p.kind === 6) { p.vy += 0.09; p.vx *= 0.99; }
       else { p.vy += p.kind === 2 ? 0.03 : 0.05; p.vx *= 0.985; p.vy *= 0.985; p.vx += wind * 0.004; }
@@ -1094,8 +1470,84 @@ function ENGINE(env) {
         for(const i of part){const e=els[owner[i]];if(e)e.lost++;hole[i]=1;}
         const s=makeSprite(part,0,els[ids[0]].material);
         // Start with pure gravity: random rotation of a wide beam can collide with its former support before it has moved a single cell.
-        s.vx=0;s.va=0;
+        s.vx=0;s.va=0;s.hasTexture=rigid && captured.has(ids[0]);
       }
+    }
+  }
+  // Rigid worlds only: a deck carries its own weight and whatever rests on it. Too long a span for its depth
+  // cracks from the stretched side until it parts, and a piece that no longer balances on its posts falls.
+  let zone = null;
+  function checkLoads() {
+    if (simulationSteps % 4) return;
+    const groups = new Map();
+    for (let id = 1; id < els.length; id++) { const e = els[id]; if (e?.structure) { if (!groups.has(e.structure)) groups.set(e.structure, []); groups.get(e.structure).push(id); } }
+    for (const ids of groups.values()) {
+      const deck = ids.map(id => els[id]).find(e => !e.anchor);
+      if (!deck || !ids.some(id => els[id].anchor)) continue;
+      if (!deck.cracking && simulationSteps % 12) continue;
+      if (!zone || zone.length !== N) zone = new Uint8Array(N);
+      const loose = [], posts = [];
+      for (const id of ids) {
+        const e = els[id];
+        for (const i of e.cells) if (grid[i] === PAGE && owner[i] === id) { zone[i] = 1; loose.push(i); if (e.anchor && ((i / W) | 0) >= e.supportY - 1) { zone[i] = 2; posts.push(i); } }
+        for (const cid of e.children) for (const i of els[cid]?.cells || []) if (grid[i] === PAGE && owner[i] === cid) { zone[i] = 1; loose.push(i); }
+      }
+      for (let q = 0; q < posts.length; q++) {   // a post counts as far up as it is still connected to its foot
+        const i = posts[q], x = i % W;
+        for (const j of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i - W, i + W])
+          if (j >= 0 && j < N && zone[j] === 1 && owner[j] === owner[i]) { zone[j] = 2; posts.push(j); }
+      }
+      let worst = null;
+      for (const i0 of loose) {
+        if (zone[i0] !== 1) continue;
+        const part = [i0], depth = new Map(), under = new Set(); zone[i0] = 3;
+        let sum = 0, left = W, right = 0, top = H;
+        for (let q = 0; q < part.length; q++) {
+          const i = part[q], x = i % W, y = (i / W) | 0;
+          sum += x; left = Math.min(left, x); right = Math.max(right, x); top = Math.min(top, y); depth.set(x, (depth.get(x) || 0) + 1);
+          if (i + W < N && zone[i + W] === 2) under.add(x);
+          for (const j of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i - W, i + W]) if (j >= 0 && j < N && zone[j] === 1) { zone[j] = 3; part.push(j); }
+        }
+        const feet = [...under].sort((a, b) => a - b);
+        if (!feet.length) continue;   // nothing holds it: checkStructures lets it go
+        const centre = sum / part.length;
+        if (centre < feet[0] - 1 || centre > feet[feet.length - 1] + 1) {
+          // what is left of a cut post drops off separately
+          const stub = part.filter(i => els[owner[i]]?.anchor), rest = part.filter(i => !els[owner[i]]?.anchor);
+          for (const i of part) { const e = els[owner[i]]; if (e) e.lost++; hole[i] = 1; }
+          for (const cells of [rest, stub]) if (cells.length) { const s = makeSprite(cells, 0, deck.material); s.vx = 0; s.va = 0; s.hasTexture = captured.has(ids[0]); }
+          continue;
+        }
+        const thick = deck.depth || (deck.depth = depth.get(feet[0]) || 1);
+        // [from, to, length factor, where it bends most]: spans between posts, then the overhang at each end
+        const spans = [[left, feet[0], 1.5, 1], [feet[feet.length - 1], right, 1.5, 0]];
+        for (let k = 1; k < feet.length; k++) if (feet[k] - feet[k - 1] > 2) spans.push([feet[k - 1], feet[k], 1, 0.5]);
+        for (const [a, b, factor, at] of spans) {
+          if (b - a < 6) continue;
+          let load = 0;
+          for (const s of sprites) {   // each span takes its share of a body lying across it
+            const share = (Math.min(b, s.x + s.maxR) - Math.max(a, s.x - s.maxR)) / (2 * s.maxR || 1);
+            if (share > 0 && s.y < top && Math.abs(s.vy) < 1 && s.y + s.maxR > top - 4) load += share * s.n * materialOf(s.material).density;
+          }
+          const length = (b - a) * factor * Math.sqrt(1 + load / ((b - a) * thick * materialOf(deck.material).density));
+          for (let x = a + 2; x <= b - 2; x++) {
+            const t = (x - a) / (b - a), bend = at === 0.5 ? 4 * t * (1 - t) : at ? t * t : (1 - t) * (1 - t);
+            const strain = length * Math.sqrt(bend) / Math.max(1, depth.get(x) || 1);
+            if (!worst || strain > worst.strain) worst = { strain, x, below: at === 0.5, part, depth, thick };
+          }
+        }
+      }
+      for (const i of loose) zone[i] = 0;
+      if (!worst || worst.strain < 10) { deck.cracking = null; continue; }
+      if (!deck.cracking) { deck.cracking = { x: worst.x }; events.push(['crack']); }
+      const inPart = new Set(worst.part), zoned = i => inPart.has(i);
+      const c = deck.cracking; let tip = -1;
+      for (const i of worst.part) if (i % W === c.x && grid[i] === PAGE && (tip < 0 || (worst.below ? i > tip : i < tip))) tip = i;
+      if (tip < 0) { deck.cracking = null; continue; }
+      // wide enough that the two ends can turn past each other instead of locking into an arch
+      for (let i = tip - 2; i <= tip + 2; i++) if (grid[i] === PAGE && zoned(i)) { setI(i, E); if (R() < 0.3) spark(i % W, (i / W) | 0, (R() - 0.5) * 0.6, 0, [150, 105, 65], rr(20, 40)); }
+      const next = Math.max(3, Math.min(W - 4, c.x + rr(-1, 2)));
+      if ((worst.depth.get(next) || 0) <= worst.thick) c.x = next;
     }
   }
   // Settled bodies remain gravity-sensitive: removal of their external contact
@@ -1152,8 +1604,15 @@ function ENGINE(env) {
   }
   function checkReleases() {
     checkStructures();
+    if(rigid)checkLoads();
     wakeUnsupportedBodies();
     for (let id = 1; id < els.length; id++) {
+      if (rigid && els[id]?.lost && simulationSteps % 30 === id % 30 && !els[id].structure && !els[id].cells.some(c => owner[c] === id)) {
+        for (const cid of els[id].children) if (els[cid]) release(cid);
+        els[id] = null; boxGone[id] = 1;
+        for (let i = 0; i < N; i++) if (boxOf[i] === id) { hole[i] = 1; wakeAt(i); }
+        continue;
+      }
       const e = els[id]; if (!e || e.total === 0 || e.structure || (opts.materialAware&&e.dynamicBody)) continue;
       if (e.lost > e.total * (opts.materialAware ? Math.max(e.thresh, e.isBox ? 0.72 : 0.62) : e.thresh)) { release(id); continue; }
       // a big piece (image, card) that has been cut in two: the smaller part breaks off and falls
@@ -1190,6 +1649,14 @@ function ENGINE(env) {
     e.cells = comps[0];
     for (let k = 1; k < comps.length; k++) {
       const comp = comps[k];
+      if (rigid && e.isBox && e.lost > 0) {   // a hairline of border cut off from its card is not a piece: as a body it would carry fire along the whole edge
+        let x0 = W, x1 = 0, y0 = H, y1 = 0;
+        for (const c of comp) { const x = c % W, y = (c / W) | 0; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+        if (comp.length < 2.5 * Math.max(x1 - x0 + 1, y1 - y0 + 1) && comp.length > 20) { if (lastShot && simulationSteps - lastShot.step < 30) for (const c of comp) if (R() < 0.6) fling(c % W, (c / W) | 0, colR[c], colG[c], colB[c], lastShot.x, lastShot.y, 1); for (const c of comp) setI(c, E); continue; }
+      }
+      // Crumbs: bits big enough to tumble do, up to a limit. The rest pours down as grains of the picture.
+      if (rigid && comp.length < 40 && (comp.length < 8 || sprites.length > 90)) { for (const c of comp) grain(c); continue; }
+      if (rigid && comp.length < 400) for (const c of comp) hole[c] = 1;
       if (e.isBox) {   // the part of a card that breaks off takes the words sitting on it, and leaves the page background behind
         let x0 = W, x1 = 0, y0 = H, y1 = 0;
         for (const c of comp) { const x = c % W, y = (c / W) | 0; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
@@ -1206,7 +1673,13 @@ function ENGINE(env) {
         }
       }
       for (const c of comp) owner[c] = 0;
-      makeSprite(comp, 0, e.material);
+      const piece = makeSprite(comp, 0, e.material);
+      if (rigid) piece.hasTexture = captured.has(id);
+      if (lastShot && simulationSteps - lastShot.step < 30) {
+        if (Math.hypot(piece.x - lastShot.x, piece.y - lastShot.y) < 60 * Math.sqrt(lastShot.energy) && piece.n < 4000) piece.front = true;   // it falls in front of the page
+        const dx = piece.x - lastShot.x, dy = piece.y - lastShot.y, d = Math.hypot(dx, dy) || 1, push = Math.max(0, 1 - d / 70) * lastShot.energy * (piece.n < 900 ? 2.4 : 0.8);
+        piece.vx += dx / d * push; piece.vy += dy / d * push - push * 0.35; piece.va += (R() - 0.5) * 0.06 * push;
+      }
       events.push(['crack']);
     }
   }
@@ -1240,9 +1713,98 @@ function ENGINE(env) {
       grid[i] = E; owner[i] = 0; pristine[i] = 0; life[i] = 0; wakeAt(i);
     }
     s.edge = Int32Array.from(edge);
+    if(rigid && n>=60 && materialOf(material).burn>.3)for(const k of edge){
+      const i=cells[k];
+      for(const j of [i-1,i+1,i-W,i+W])if(j>=0 && j<N && grid[j]===EMBER && !seen.has(j)){igniteBody(s,k);break;}
+    }
     if(opts.materialAware)s.bodyIdentity=++bodySequence;
     sprites.push(s);
     return s;
+  }
+  // ---------- loose pieces burn from an edge too ----------
+  // Cells keep their index while the piece burns: burnt ones are marked dead, so the renderer only repaints what changed.
+  const key=(x,y)=>(x+4096)*8192+y+4096;
+  function lattice(s){
+    if(s.cells)return s.cells;
+    s.ox=s.dx[0];s.oy=s.dy[0];s.lx=new Int16Array(s.n);s.ly=new Int16Array(s.n);
+    s.cells=new Map();s.dead=new Uint8Array(s.n);s.alive=s.n;s.embers=new Map();s.changed=new Set();
+    for(let k=0;k<s.n;k++){s.lx[k]=Math.round(s.dx[k]-s.ox);s.ly[k]=Math.round(s.dy[k]-s.oy);s.cells.set(key(s.lx[k],s.ly[k]),k);}
+    return s.cells;
+  }
+  function igniteBody(s,k){
+    lattice(s);
+    if(!s.dead[k] && !s.embers.has(k)){s.embers.set(k,24);s.cl[k]=255;s.changed.add(k);}
+  }
+  function burnBody(s){
+    const m=materialOf(s.material),co=Math.cos(s.a),si=Math.sin(s.a),heatUp=Math.sqrt(intensityScale());
+    const at=(x,y)=>{const k=s.cells.get(key(x,y));return k===undefined||s.dead[k]?-1:k;};
+    for(const [k,left] of [...s.embers]){
+      const lx=s.lx[k],ly=s.ly[k],wx=s.x+co*s.dx[k]-si*s.dy[k],wy=s.y+si*s.dx[k]+co*s.dy[k];
+      let feeding=false;
+      for(const [dx,dy] of N8){const q=at(lx+dx,ly+dy);if(q>=0 && !s.embers.has(q)){feeding=true;break;}}
+      if(!feeding && left<=1){
+        s.embers.delete(k);s.dead[k]=1;s.alive--;s.changed.add(k);if(s.uv)s.uv[k]=-1;
+        if(R()<.12)crumbAt(s,k,Math.round(wx),Math.round(wy));
+        else if(R()<.25)spark(wx,wy,(R()-.5)*.4+s.vx,-.2-R()*.5,R()<.5?[74,70,68]:[38,35,34],rr(50,130),7);
+        continue;
+      }
+      s.embers.set(k,feeding?24:left-1-(R()*1.6|0));
+      if(!feeding)continue;
+      const [dx,dy]=N8[R()*8|0],q=at(lx+dx,ly+dy);
+      if(q>=0 && !s.embers.has(q)){
+        if(s.cl[q]<150){s.cl[q]+=24;s.changed.add(q);}
+        else{
+          const rise=-(si*dx+co*dy);   // which way is up once the piece has turned
+          const grain=.55+.9*Math.abs(Math.sin(s.lx[q]*.31+Math.sin(s.ly[q]*.23)*2.1)*Math.cos(s.ly[q]*.27+s.lx[q]*.11));
+          if(R()<.075*(1+.65*rise)*grain*m.burn*heatUp)igniteBody(s,q);
+        }
+      }
+      for(let n=0;n<4;n++){
+        const a=R()*6.283,d=1+9*R()*R(),c=at(Math.round(lx+Math.cos(a)*d),Math.round(ly+Math.sin(a)*d));
+        if(c<0 || s.embers.has(c))continue;
+        const most=215*Math.pow(Math.max(0,1-d/10.5),1.2);
+        if(s.cl[c]<most){s.cl[c]=Math.min(most,s.cl[c]+16);s.changed.add(c);}
+      }
+      if(!opts.reduced && R()<.05)spark(wx,wy,(R()-.5)*.3+s.vx*.5,-.35-R()*.75,[255,170,60],rr(8,20),8);
+      const x=Math.round(wx),y=Math.round(wy);
+      if(x>=0&&x<W&&y>0&&y<H){heatTo(x,y,260,.02);if(R()<.02 && grid[(y-1)*W+x]===E)set(x,y-1,FIRE,rr(8,22));}
+    }
+  }
+  function crumbAt(s,k,x,y){
+    if(x<0||x>=W||y<0||y>=H||grid[y*W+x]!==E)return;
+    const i=y*W+x;set(x,y,PIXEL,Math.min(215,s.cl[k]));colR[i]=s.cr[k];colG[i]=s.cg[k];colB[i]=s.cb[k];
+  }
+  // Flood the living cells: [largest, others…]
+  function bodyParts(s){
+    const seen=new Uint8Array(s.n),parts=[];
+    for(let k0=0;k0<s.n;k0++){
+      if(seen[k0]||s.dead[k0])continue;
+      const part=[k0];seen[k0]=1;
+      for(let q=0;q<part.length;q++){
+        const x=s.lx[part[q]],y=s.ly[part[q]];
+        for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]){const k=s.cells.get(key(x+dx,y+dy));if(k!==undefined&&!seen[k]&&!s.dead[k]){seen[k]=1;part.push(k);}}
+      }
+      parts.push(part);
+    }
+    return parts.sort((a,b)=>b.length-a.length);
+  }
+  function subBody(s,part){
+    const n=part.length,co=Math.cos(s.a),si=Math.sin(s.a);let mx=0,my=0;
+    for(const k of part){mx+=s.dx[k];my+=s.dy[k];}
+    mx/=n;my/=n;
+    const p={...s,x:s.x+co*mx-si*my,y:s.y+si*mx+co*my,n,cells:null,pose:null,rested:null,still:0,rest:null,revision:0,sentRevision:undefined,maxR:0,depth:s.depth+1,
+      bodyIdentity:++bodySequence,parentIdentity:s.bodyIdentity,whole:!s.bent && s.whole!==false};
+    for(const a of ['dx','dy','cr','cg','cb','cl','cm','uv'])if(s[a])p[a]=s[a].constructor.from(part,k=>s[a][k]);
+    for(let q=0;q<n;q++){p.dx[q]-=mx;p.dy[q]-=my;p.maxR=Math.max(p.maxR,Math.hypot(p.dx[q],p.dy[q]));}
+    lattice(p);
+    part.forEach((k,q)=>{if(s.embers.has(k))p.embers.set(q,s.embers.get(k));});
+    p.edge=livingEdge(p);
+    return p;
+  }
+  function livingEdge(s){
+    const out=[],live=(x,y)=>{const k=s.cells.get(key(x,y));return k!==undefined&&!s.dead[k];};
+    for(let k=0;k<s.n;k++)if(!s.dead[k]&&(!live(s.lx[k]-1,s.ly[k])||!live(s.lx[k]+1,s.ly[k])||!live(s.lx[k],s.ly[k]-1)||!live(s.lx[k],s.ly[k]+1)))out.push(k);
+    return Int32Array.from(out);
   }
   function spriteHits(s, x, y, a) {
     const c = Math.cos(a), sn = Math.sin(a), list = s.edge;
@@ -1342,22 +1904,45 @@ function ENGINE(env) {
     const wall = (x,y,w,h) => Bodies.rectangle(x,y,w,h,{isStatic:true});
     Composite.add(world, [wall(-11,H/2,21,H+60), wall(W+10,H/2,21,H+60),
       wall(W/2,H+10,W+60,21), wall(W/2,-11,W+60,21)]);
+    // The grid's border is two cells thick: a heavy load could squeeze small pieces through it.
+    function bounds(x0,y0,x1,y1) {
+      const t=60,w=x1-x0+2*t,h=y1-y0+2*t,cx=(x0+x1)/2,cy=(y0+y1)/2;
+      Composite.add(world,[wall(x0+1.5-t/2,cy,t,h),wall(x1-1.5+t/2,cy,t,h),wall(cx,y0+1.5-t/2,w,t),wall(cx,y1-1.5+t/2,w,t)]);
+    }
     let sink = null, grab = null;
-    const footprint = [];
+    const covered = new Int32Array(N); let coveredCount = 0;   // every cell a piece lies on this step, once each
 
     // Merge identical horizontal runs vertically. Reconcile changed spans
     // before every solve so a released support cannot leave a collider.
+    let rowSpans=[];
     function syncTerrain() {
-      const spans = new Map();
+      if(rowSpans.length!==H)rowSpans=Array(H).fill(null);
+      let same=true;
       for (let y=0; y<H; y++) {
+        const old=rowSpans[y];
+        if(old && ((y+simulationSteps)&3)){   // a sleeping row is still looked at every fourth step
+          const row=(y>>CS)*CW;let busy=false;
+          for(let c=row;c<row+CW && !busy;c++)busy=!!(awake[c]||awakeNext[c]);
+          if(!busy)continue;
+        }
+        const found=[];
         for (let x=0; x<W;) {
           const start=x;
           while (x<W) {
             const i=y*W+x, m=grid[i];
-            if (!(m===PAGE && (!els[owner[i]]?.glyph || (layer[i]===2 && !boxGone[boxOf[i]])) || m===STONE || m===ICE || m===GLASS || m===WOOD || m===SURF)) break;
+            if (!(m===PAGE && !els[owner[i]]?.divider && (!els[owner[i]]?.glyph || (layer[i]===2 && !boxGone[boxOf[i]])) || m===STONE || m===ICE || m===GLASS || m===WOOD || m===SURF)) break;
             x++;
           }
           if (start===x) { x++; continue; }
+          found.push(start,x);
+        }
+        if(!old || old.length!==found.length || found.some((v,k)=>v!==old[k])){rowSpans[y]=found;same=false;}
+      }
+      if(same)return;
+      const spans = new Map();
+      for (let y=0; y<H; y++) {
+        for (let n=0; n<rowSpans[y].length; n+=2) {
+          const start=rowSpans[y][n],x=rowSpans[y][n+1];
           const key=start*W+x;
           let rows=spans.get(key);
           if (!rows) spans.set(key, rows=[]);
@@ -1372,6 +1957,7 @@ function ENGINE(env) {
         keep.add(key);
         if (terrain.has(key)) continue;
         const b=wall((start+x-1)/2,(y+end-1)/2,x-start,end-y);
+        b.collisionFilter.category=2;   // the page itself: pieces in front of it pass by
         terrain.set(key,b);
         Composite.add(world,b);
       }
@@ -1388,15 +1974,22 @@ function ENGINE(env) {
         top=Math.min(top,s.dy[k]); bottom=Math.max(bottom,s.dy[k]);
       }
       const w=right-left+1,h=bottom-top+1,m=materialOf(s.material);
-      const feel={density:m.density*.001,restitution:m.restitution,friction:.5};
+      // Matter's friction is not scaled by mass: bodies measured in small cells came out so light that
+      // resting contacts jammed (a pushed domino leaned on the next one and stopped).
+      // The square root keeps steel clearly heavier than timber without the extreme mass ratios
+      // that make stacked bodies rock forever.
+      const feel={density:Math.sqrt(m.density)*.3,restitution:0,friction:.8};
       const b=s.glyph ? HavocGlyph.body(Bodies,s.x,s.y,w,h,s.a,feel)
         : Bodies.rectangle(s.x,s.y,w,h,{...feel,angle:s.a});
       if(s.parentIdentity && s.edge.length>=3){
-        const hull=Matter.Vertices.hull(Array.from(s.edge,k=>({x:s.x+s.dx[k],y:s.y+s.dy[k]})));
+        const co=Math.cos(s.a),sn=Math.sin(s.a);
+        const hull=Matter.Vertices.hull(Array.from(s.edge,k=>({x:s.x+s.dx[k]*co-s.dy[k]*sn,y:s.y+s.dx[k]*sn+s.dy[k]*co})));
         if(hull.length>=3 && Matter.Vertices.area(hull)>1)Body.setVertices(b,hull);
       }
       Body.setMass(b,s.n*feel.density);
+      b.weight=s.n*m.density;
       Body.setAngularVelocity(b,s.va);
+      if(s.front)b.collisionFilter.mask=~2;
       registry.set(s.bodyIdentity,b);
       Composite.add(world,b);
       return b;
@@ -1411,7 +2004,9 @@ function ENGINE(env) {
       const u=(x-s.x)*co+(y-s.y)*sn,v=(y-s.y)*co-(x-s.x)*sn;
       if(!s.rest)s.rest={x:s.dx.slice(),y:s.dy.slice()};
       const radius=Math.max(3,s.maxR*.48);
-      const amount=Math.min(.3,energy*compliance*.45);
+      // Saturate successive loads smoothly instead of clipping individual cells.
+      const amount=Math.min(.16,energy*compliance*.32);
+      const blend=amount/.16;
       const load=Math.hypot(u,v)||1;
       const normalX=u/load,normalY=(v||(!u?1:0))/load;
       let mx=0,my=0;
@@ -1421,19 +2016,17 @@ function ENGINE(env) {
         const strain=influence*amount;
         const along=px*normalX+py*normalY;
         const across=py*normalX-px*normalY;
-        const stretch=tension ? amount*Math.max(0,along)*.32 : -strain*radius;
+        const stretch=tension ? amount*Math.max(0,along)*.28 : -strain*radius*.65;
         // Transverse buckling under compression, narrowing under tension.
         const buckle=tension ? -across*amount*.06 :
-          Math.sin(along*5/radius)*across*strain*.28;
-        s.dx[k]+=normalX*stretch-normalY*buckle;
-        s.dy[k]+=normalY*stretch+normalX*buckle;
-        s.dx[k]=Math.max(px-radius*.36,Math.min(px+radius*.36,s.dx[k]));
-        s.dy[k]=Math.max(py-radius*.36,Math.min(py+radius*.36,s.dy[k]));
+          Math.sin(along*3/radius)*across*strain*.12;
+        s.dx[k]+=normalX*stretch-normalY*buckle-blend*(s.dx[k]-px);
+        s.dy[k]+=normalY*stretch+normalX*buckle-blend*(s.dy[k]-py);
         mx+=s.dx[k];my+=s.dy[k];
       }
       mx/=s.n;my/=s.n;
       for(let k=0;k<s.n;k++){s.dx[k]-=mx;s.dy[k]-=my;}
-      s.revision=(s.revision||0)+1;
+      s.revision=(s.revision||0)+1;s.bent=true;
       s.strain=Math.min(1,(s.strain||0)+amount);
       const b=registry.get(s.bodyIdentity);
       if(b){
@@ -1447,12 +2040,12 @@ function ENGINE(env) {
       }
     }
 
-    function fracture(s,speed,levels=1){
-      if(!s.uv || s.glyph || s.n<48 || s.depth>=4 || sprites.length>120)return false;
+    function fracture(s,speed,levels=1,hit){
+      if(!s.uv || s.glyph || (s.alive??s.n)<48 || s.depth>=4 || sprites.length>120)return false;
       let pieces=[s];
       for(let i=0;i<levels;i++){
         const next=[];
-        for(const p of pieces)if(!crack(p,speed,next))next.push(p);
+        for(const p of pieces)if(!crack(p,speed,next,i?undefined:hit))next.push(p);
         pieces=next;
       }
       if(pieces.length===1)return false;
@@ -1473,16 +2066,26 @@ function ENGINE(env) {
     const contacts=[];
     Matter.Events.on(engine,'collisionStart',({pairs})=>{
       for(const {bodyA:a,bodyB:b,collision:c} of pairs){
-        const speed=Math.abs((a.velocity.x-b.velocity.x)*c.normal.x+(a.velocity.y-b.velocity.y)*c.normal.y);
-        if(speed<1.25)continue;
         const {x,y}=c.supports[0];
-        for(const body of [a,b]){
+        // Speed where they touch: the end of a swinging beam hits far harder than its middle moves.
+        const at=p=>{
+          const v=Body.getVelocity(p),w=Body.getAngularVelocity(p);
+          return {x:v.x-w*(y-p.position.y),y:v.y+w*(x-p.position.x)};
+        };
+        const va=at(a),vb=at(b);
+        const speed=Math.abs((va.x-vb.x)*c.normal.x+(va.y-vb.y)*c.normal.y);
+        if(speed<1.25)continue;
+        for(const [body,other] of [[a,b],[b,a]]){
           if(body.isStatic){
             for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
               const id=owner[(Math.round(y)+dy)*W+Math.round(x)+dx];
               if(els[id]?.material==='glass')contacts.push({id,x,y,speed});
             }
-          }else contacts.push({body,x,y,speed});
+          }else {
+            // A splinter bouncing off a steel block must not crush the block.
+            const share=other.isStatic ? 1 : Math.min(1,2*other.weight/(body.weight+other.weight));
+            contacts.push({body,x,y,speed:speed*share});
+          }
         }
       }
     });
@@ -1495,13 +2098,14 @@ function ENGINE(env) {
           if(!els[id])continue;
           const before=sprites.length;
           release(id);
-          if(sprites.length>before)fracture(sprites[before],speed,4);
+          if(sprites.length>before)fracture(sprites[before],speed,4,{x,y});
           continue;
         }
         const s=sprites.find(p=>registry.get(p.bodyIdentity)===body);
         if(!s)continue;
-        if(speed>materialOf(s.material).fracture && fracture(s,speed,1))continue;
-        deform(s,x,y,speed*.4);
+        // Paper that lands crumples. It takes a much harder hit than that to tear it.
+        if(speed>materialOf(s.material).fracture*(SOFT[s.material] ? 1.8 : 1) && fracture(s,speed,1,{x,y}))continue;
+        if(speed>2)deform(s,x,y,speed*.4);
       }
       contacts.length=0;
     }
@@ -1513,20 +2117,121 @@ function ENGINE(env) {
     function excludeWater(){
       for(const i of submerged){
         if(grid[i]!==WATER)continue;
+        // Water gets out of the way sideways and swells beside the body. Straight up, it would hang over it.
+        // Of a few places to either side, it takes the one where the surface is lowest.
+        const y=(i/W)|0,x=i%W;
+        let best=-1;
+        for(let k=0;k<6;k++){
+          const s=k&1?1:-1;
+          let to=x;
+          while(to>0 && to<W-1 && occupied[y*W+to])to+=s;
+          to+=s*(1+(R()*110|0));
+          if(to<1 || to>=W-1 || grid[y*W+to]!==WATER || occupied[y*W+to])continue;
+          let j=y*W+to;
+          while(j>=W && grid[j]===WATER && !occupied[j])j-=W;
+          if(grid[j]===E && !occupied[j] && ((j/W)|0)>((best/W)|0))best=j;
+        }
+        if(best>=0){swap(i,best);grid[i]=SURF;covered[coveredCount++]=i;displaced++;continue;}
         for(let j=i-W;j>=0;j-=W){
           if(grid[j]===WATER || occupied[j])continue;
           if(grid[j]===E){
-            swap(i,j);grid[i]=SURF;footprint.push(i);displaced++;
+            swap(i,j);grid[i]=SURF;covered[coveredCount++]=i;displaced++;
           }
           break;
         }
       }
-      for(const i of footprint)occupied[i]=0;
+      for(let n=0;n<coveredCount;n++)occupied[covered[n]]=0;
       for(const i of submerged)occupied[i]=0;
       submerged.length=0;
     }
 
-    function effect(kind,x,y,r) {
+    // Give a partly burnt piece its new outline, weight and balance, and part it where the fire has gone through.
+    function reshape(s,b){
+      const parts=bodyParts(s);
+      for(const part of parts.slice(1)){
+        if(part.length>=40 || part.length>=10 && sprites.length<90){const p=subBody(s,part);sprites.push(p);register(p);}
+        else for(const k of part){
+          const x=Math.round(s.x+Math.cos(s.a)*s.dx[k]-Math.sin(s.a)*s.dy[k]),y=Math.round(s.y+Math.sin(s.a)*s.dx[k]+Math.cos(s.a)*s.dy[k]);
+          crumbAt(s,k,x,y);
+        }
+        for(const k of part){s.dead[k]=1;s.alive--;s.embers.delete(k);s.changed.add(k);if(s.uv)s.uv[k]=-1;}
+      }
+      if(s.alive<(s.n<60 ? 6 : 24)){for(let k=0;k<s.n;k++)if(!s.dead[k])crumbAt(s,k,Math.round(s.x+Math.cos(s.a)*s.dx[k]-Math.sin(s.a)*s.dy[k]),Math.round(s.y+Math.sin(s.a)*s.dx[k]+Math.cos(s.a)*s.dy[k]));return false;}
+      let mx=0,my=0;
+      for(let k=0;k<s.n;k++)if(!s.dead[k]){mx+=s.dx[k];my+=s.dy[k];}
+      mx/=s.alive;my/=s.alive;
+      const co=Math.cos(s.a),sn=Math.sin(s.a);
+      for(let k=0;k<s.n;k++){s.dx[k]-=mx;s.dy[k]-=my;}
+      if(s.rest)for(let k=0;k<s.n;k++){s.rest.x[k]-=mx;s.rest.y[k]-=my;}
+      s.x+=co*mx-sn*my;s.y+=sn*mx+co*my;s.pose=null;
+      s.edge=livingEdge(s);s.maxR=0;
+      for(const k of s.edge)s.maxR=Math.max(s.maxR,Math.hypot(s.dx[k],s.dy[k]));
+      const hull=Matter.Vertices.hull(Array.from(s.edge,k=>({x:s.x+s.dx[k]*co-s.dy[k]*sn,y:s.y+s.dx[k]*sn+s.dy[k]*co})));
+      const v=Body.getVelocity(b);
+      Body.setPosition(b,{x:s.x,y:s.y});
+      if(hull.length>=3 && Matter.Vertices.area(hull)>1)Body.setVertices(b,hull);
+      Body.setMass(b,s.alive*Math.sqrt(materialOf(s.material).density)*.3);
+      b.weight=s.alive*materialOf(s.material).density;
+      Body.setVelocity(b,v);
+      return true;
+    }
+
+    // Uneven heating strains glass until the pane breaks into bodies.
+    // Sampling keeps the cost of a large pane bounded.
+    function thermalFracture(){
+      if(simulationSteps%6)return;
+      for(let id=1;id<els.length;id++){
+        const e=els[id];
+        if(e?.material!=='glass' || e.cells.length<48)continue;
+        let low=Infinity,high=-Infinity;
+        for(let k=0;k<e.cells.length;k+=Math.ceil(e.cells.length/600)){
+          const i=e.cells[k];
+          if(grid[i]!==PAGE || owner[i]!==id)continue;
+          const t=tAt(i%W,(i/W)|0);
+          low=Math.min(low,t);high=Math.max(high,t);
+        }
+        e.stress=Math.max(0,(e.stress||0)+(high-low>130 ? (high-low)/130 : -.5));
+        if(e.stress<8)continue;
+        const before=sprites.length;
+        release(id);
+        if(sprites.length===before)continue;
+        sprites[before].thermal=true;
+        fracture(sprites[before],1,4);
+      }
+    }
+
+    function remove(x,y){
+      const hit=Matter.Query.point([...registry.values()],{x,y}).pop();
+      const s=sprites.find(p=>hit && registry.get(p.bodyIdentity)===hit);
+      if(s?.material!=='wood')return;
+      Composite.remove(world,hit);registry.delete(s.bodyIdentity);
+      if(grab?.hit===hit)grab=null;
+      sprites.splice(sprites.indexOf(s),1);
+    }
+
+    // A shot bites a ragged hole out of a loose piece; enough of them, and it breaks through there.
+    const TOUGH={glass:1,paper:1,ink:1,wood:3,stone:4};
+    function shootBody(x,y,energy){
+      const hit=Matter.Query.point([...registry.values()],{x,y}).pop();
+      const s=sprites.find(p=>hit && registry.get(p.bodyIdentity)===hit);
+      if(!s || s.glyph || !s.uv)return !!s;
+      if(s.material==='metal'){deform(s,x,y,energy*2);return true;}
+      lattice(s);
+      const c=Math.cos(s.a),sn=Math.sin(s.a),hx=(x-s.x)*c+(y-s.y)*sn,hy=(y-s.y)*c-(x-s.x)*sn,r=(SOFT[s.material] ? 4.5 : 3)*Math.sqrt(energy);
+      let gone=0;
+      for(let k=0;k<s.n;k++)if(!s.dead[k] && Math.hypot(s.dx[k]-hx,s.dy[k]-hy)<r*(.7+R()*.5)){
+        const [wx,wy]=worldOf(s,k);
+        if(R()<.6)fling(wx,wy,s.cr[k],s.cg[k],s.cb[k],x,y,1.6*energy);
+        for(const [ox,oy] of N8){const q=s.cells.get(key(s.lx[k]+ox,s.ly[k]+oy));if(q!==undefined && !s.dead[q]){frayAt(s.uv[q],SOFT[s.material] ? 1 : 2);s.changed.add(q);}}
+        s.dead[k]=1;s.alive--;s.embers.delete(k);s.changed.add(k);s.uv[k]=-1;gone++;
+      }
+      if(gone && !reshape(s,hit)){s.damage=255;return true;}
+      s.hits=(s.hits||0)+energy;
+      if(s.hits>=(TOUGH[s.material]||2)*.95){s.hits=0;fracture(s,2,s.material==='glass' ? 3 : 1,{x,y});}
+      return true;
+    }
+
+    function effect(kind,x,y,r,hole=0) {
       if(kind==='letGo'){grab=null;return;}
       if(kind==='drag' && grab){grab.x=x;grab.y=y;return;}
       if(kind==='grab'){
@@ -1539,6 +2244,7 @@ function ENGINE(env) {
       if(kind==='dent'||kind==='fracture'){
         const hit=Matter.Query.point([...registry.values()],{x,y}).pop();
         let s=sprites.find(p=>hit && registry.get(p.bodyIdentity)===hit);
+        if(!s && kind==='fracture' && grid[y*W+x]===PAGE && wound(x,y,energy*Math.max(.5,Math.min(5,(r/18)**2)),true))return;   // the page cracks where it is hit; shards cracked loose fall
         if(!s){
           const i=y*W+x,id=els[boxOf[i]] ? boxOf[i] : owner[i];
           if(!els[id])return;
@@ -1548,7 +2254,7 @@ function ENGINE(env) {
           if(!s)return;
           register(s);
         }
-        if(kind==='fracture')fracture(s,energy*3,2);
+        if(kind==='fracture')fracture(s,energy*3,2,{x,y});
         else deform(s,x,y,energy*3);
         return;
       }
@@ -1588,28 +2294,53 @@ function ENGINE(env) {
         if(before===sprites.length)continue;
         const s=sprites[before], b=register(s);
         HavocGlyph.kick(Body,b,s.x-x,s.y-y,0,-1.3*energy,0,0,(a,z)=>(a+R()*(z-a))*energy);
-        s.vx=b.velocity.x; s.vy=b.velocity.y; s.va=b.angularVelocity;
+        ({x:s.vx,y:s.vy}=Body.getVelocity(b)); s.va=Body.getAngularVelocity(b);
       }
-      if(kind==='shoot')radialImpulse(x,y,r,1.6);
+      if(kind==='shoot'){
+        if(!word && !shootBody(x,y,energy) && !(hole && burnHole(x,y,1.2+Math.max(0,hole-9)*0.45)))wound(x,y,energy);
+        radialImpulse(x,y,r,1.6);
+      }
     }
 
+    function wakeCells(at) {   // neighbouring cells nearly always share a chunk
+      for(let k=0,last=-1;k<at.length;k++){
+        const i=at[k],near=i>>2;
+        if(i>=0 && near!==last){last=near;wakeAt(i);}
+      }
+    }
     function cover() {
       for(const s of sprites) {
-        const c=Math.cos(s.a),sn=Math.sin(s.a);
+        // Keep a resting body's footprint still. Sub-cell jitter otherwise pumps water over it on every step.
+        const alive=s.alive??s.n;
+        s.moved=!s.pose || s.covered!==alive || Math.abs(s.x-s.pose.x)+Math.abs(s.y-s.pose.y)+Math.abs(s.a-s.pose.a)*s.maxR>.6;
+        if(s.moved){
+          // The grid cells it lies on. Worked out again only when it moves: most pieces are at rest most of the time.
+          s.pose={x:s.x,y:s.y,a:s.a};s.covered=alive;
+          if(s.at)wakeCells(s.at);   // what it leaves behind is open again
+          const c=Math.cos(s.a),sn=Math.sin(s.a);
+          if(!s.at || s.at.length!==s.n)s.at=new Int32Array(s.n);
+          for(let k=0;k<s.n;k++){
+            const x=Math.round(s.x+c*s.dx[k]-sn*s.dy[k]),y=Math.round(s.y+sn*s.dx[k]+c*s.dy[k]);
+            s.at[k]=x<0||x>=W||y<0||y>=H || s.dead && s.dead[k] ? -1 : y*W+x;
+          }
+          wakeCells(s.at);
+        }
         let wet=0,hot=false;
+        const creeps=!s.glyph && s.n>=60 && materialOf(s.material).burn>.3;
         for(let k=0;k<s.n;k++){
-          const x=Math.round(s.x+c*s.dx[k]-sn*s.dy[k]),y=Math.round(s.y+sn*s.dx[k]+c*s.dy[k]);
-          if(x<0||x>=W||y<0||y>=H)continue;
-          const i=y*W+x,t=grid[i];
+          const i=s.at[k];
+          if(i<0)continue;
+          const t=grid[i];
           if(t===WATER || grid[i+W]===WATER || grid[i-1]===WATER || grid[i+1]===WATER)wet++;
-          if(t===FIRE||t===EMBER||t===LAVA||grid[i+W]===FIRE||grid[i-W]===FIRE)hot=true;
-          if(t===E){grid[i]=SURF;occupied[i]=1;footprint.push(i);}
+          if(t===FIRE||t===EMBER||t===LAVA||grid[i+W]===FIRE||grid[i-W]===FIRE){if(!creeps)hot=true;else if(R()<(t===LAVA?.2:.02))igniteBody(s,k);}
+          if(t===E){grid[i]=SURF;occupied[i]=1;covered[coveredCount++]=i;}
           else if(t===WATER&&!occupied[i]){occupied[i]=1;submerged.push(i);}
         }
         // After volume exclusion the interior is dry. Estimate the immersed
         // fraction from the waterline at both flanks instead of counting only
         // the single wet layer on the underside.
         s.wet=wet/s.n;
+        if(wet && !s.inWater && simulationSteps>30)ripple(Math.round(s.x),Math.min(3,.5+Math.hypot(s.vx,s.vy)*.5+Math.sqrt(s.n)*.01)); s.inWater=wet>0;
         const body=registry.get(s.bodyIdentity);
         if(wet && body){
           const {min,max}=body.bounds;
@@ -1626,19 +2357,34 @@ function ENGINE(env) {
           if(samples)s.wet=Math.max(s.wet,immersion/samples);
         }
         if(hot && materialOf(s.material).burn>.3)s.burning=true;
-        if(s.wet>.1)s.burning=false;
+        if(s.wet>.1){s.burning=false;if(s.embers?.size){for(const k of s.embers.keys())s.changed.add(k);s.embers.clear();}}
       }
       excludeWater();
     }
     function solve() {
-      for(const i of footprint)if(grid[i]===SURF){grid[i]=E;wakeAt(i);}
-      footprint.length=0;
+      for(let n=0;n<coveredCount;n++)if(grid[covered[n]]===SURF)grid[covered[n]]=E;
+      coveredCount=0;
       if(sink && --sink.life<=0)sink=null;
       if(sink && sink.life%4===0)environmentalImpulse(sink.x,sink.y,Math.min(80,sink.r),-3*intensityScale());
+      thermalFracture();
       if(!sprites.length)return;
       syncTerrain();
-      const tears=[];
-      sprites=sprites.filter(s=>{
+      const tears=[], disturbed=new Set(), grounded=new Set(), touching=new Map();
+      for(const {isActive,bodyA:a,bodyB:b} of engine.pairs.list){
+        if(!isActive)continue;
+        if(a.isStatic)grounded.add(b);
+        else if(b.isStatic)grounded.add(a);
+        else for(const [p,q] of [[a,b],[b,a]]){if(!touching.has(p))touching.set(p,[]);touching.get(p).push(q);}
+      }
+      for(const p of grounded)for(const q of touching.get(p)||[])grounded.add(q);
+      for(const {isActive,bodyA:a,bodyB:b} of engine.pairs.list)
+        if(isActive && !a.isStatic && !b.isStatic && !(a.still && b.still)){
+          // a splinter can't keep a steel block awake
+          if(b.weight>.2*a.weight)disturbed.add(a);
+          if(a.weight>.2*b.weight)disturbed.add(b);
+        }
+      const current=sprites;sprites=[];   // pieces that part while burning are added here
+      const kept=current.filter(s=>{
         const b=registry.get(s.bodyIdentity)||register(s);
         const dx=sink?sink.x-s.x:0,dy=sink?sink.y-s.y:0,d=Math.hypot(dx,dy);
         if(grab?.hit===b){
@@ -1659,12 +2405,23 @@ function ENGINE(env) {
           s.damage=(s.damage||0)+2*materialOf(s.material).burn;
           for(let k=0;k<s.n;k++){
             s.cl[k]=Math.max(s.cl[k],Math.min(255,s.damage));
-            if(R()>.014 && s.damage<255)continue;
+            if(R()>Math.min(.008,5/s.n) && s.damage<255)continue;
             const x=Math.round(s.x+Math.cos(s.a)*s.dx[k]-Math.sin(s.a)*s.dy[k]);
             const y=Math.round(s.y+Math.sin(s.a)*s.dx[k]+Math.cos(s.a)*s.dy[k]);
             if(x>=0&&x<W&&y>=0&&y<H&&grid[y*W+x]===E)
-              set(x,y,s.damage>=255?(R()<.4?ASH:EMBER):FIRE,rr(18,48));
+              set(x,y,s.damage>=255?(R()<Math.min(.03,12/s.n)?EMBER:ASH):FIRE,rr(10,24));
           }
+        }
+        if(s.embers?.size || s.unshaped){
+          s.unshaped=s.embers.size>0;
+          burnBody(s);
+          if(simulationSteps%12===0 && !reshape(s,b))s.damage=255;
+        }
+        // A chip under something a thousand times its weight is ground to crumbs, or a block rolls on it forever.
+        if(!s.glyph && s.n<=32 && (touching.get(b)||[]).some(o=>o.weight>900*b.weight && o.position.y<s.y) && (s.pressed=(s.pressed||0)+1)>40){
+          const c=Math.cos(s.a),sn=Math.sin(s.a);
+          for(let k=0;k<s.n;k++)if(!(s.dead && s.dead[k]))fling(s.x+c*s.dx[k]-sn*s.dy[k],s.y+sn*s.dx[k]+c*s.dy[k],s.cr[k],s.cg[k],s.cb[k],s.x,s.y,.4);
+          s.damage=255;
         }
         if((sink && d<Math.max(5,s.maxR*.45)) || s.damage>=255){
           if(grab?.hit===b)grab=null;
@@ -1672,19 +2429,36 @@ function ENGINE(env) {
         }
         const wet=s.wet||0;
         if(!wet && Math.hypot(s.vx,s.vy)>.3)displaceFragment(s);
+        // Only a real impact bounces. Resting contacts with bounce never come to rest.
+        b.restitution=Math.hypot(s.vx,s.vy)>1.2 ? materialOf(s.material).restitution : 0;
+        if(simulationSteps%15===0){
+          const p=s.rested;
+          s.still=p && Math.hypot(s.x-p.x,s.y-p.y)+Math.abs(s.a-p.a)*s.maxR<(s.still>1 ? 5 : 2) ? (s.still||0)+1 : 0;
+          s.rested={x:s.x,y:s.y,a:s.a};
+        }
+        // Calm a body that isn't going anywhere, unless something still moving is leaning on it.
+        // A slow but steady lean is a real fall starting: jitter keeps changing direction.
+        // Something falling with nothing under it is never at rest, however slowly it starts.
+        s.lean=(s.lean||0)*.9+Math.sign(Math.abs(s.va)>1e-6 ? s.va : 0)*.1;
+        b.still=s.still>1 && Math.abs(s.lean)<.9 && grounded.has(b);
+        if(b.still && !disturbed.has(b) && grab?.hit!==b && Math.hypot(s.vx,s.vy)<.6){
+          s.vx*=.6;s.vy*=.6;Body.setAngularVelocity(b,s.va*.6);
+        }
         Body.setVelocity(b,{x:s.vx*(1-.12*wet),y:s.vy*(1-.15*wet)-.117*wet/materialOf(s.material).density});
         return true;
       });
-      Engine.update(engine,1000/60);
+      sprites=kept.concat(sprites);
+      // Short steps keep heavy loads on thin pieces from being thrown off again.
+      for(let k=0;k<4;k++)Engine.update(engine,1000/240);
       for(const s of sprites){
         const b=registry.get(s.bodyIdentity);
-        s.x=b.position.x;s.y=b.position.y;s.a=b.angle;s.va=b.angularVelocity;
-        s.vx=b.velocity.x;s.vy=b.velocity.y;
+        s.x=b.position.x;s.y=b.position.y;s.a=b.angle;s.va=Body.getAngularVelocity(b);
+        ({x:s.vx,y:s.vy}=Body.getVelocity(b));
       }
       resolveContacts();
-      for(const s of tears)if(registry.has(s.bodyIdentity))fracture(s,1);
+      for(const s of tears)if(registry.has(s.bodyIdentity))fracture(s,1,1,grab ? {x:grab.x,y:grab.y} : undefined);
     }
-    return {cover,solve,effect,get displaced(){return displaced;},get sink(){return sink;}};
+    return {cover,solve,effect,bounds,get footprint(){return covered.subarray(0,coveredCount);},remove,get displaced(){return displaced;},get sink(){return sink;}};
   }
 
   function updateSprites() {
@@ -1758,6 +2532,30 @@ function ENGINE(env) {
     const c = Math.cos(s.a), sn = Math.sin(s.a);
     return [s.x + c * s.dx[k] - sn * s.dy[k], s.y + sn * s.dx[k] + c * s.dy[k]];
   }
+  function split(s, impact, out, hit) {
+    lattice(s);
+    const th = s.thermal ? R() * Math.PI : s.material === 'glass' ? (R() - 0.5) * 1.5 : s.material === 'wood' ? Math.PI / 2 + (R() - 0.5) * 0.3 : R() * Math.PI;
+    const nx = Math.cos(th), ny = Math.sin(th), off = ragged(s.material);
+    let at = (R() - 0.5) * s.maxR * 0.4;
+    if (hit) { const c = Math.cos(s.a), sn = Math.sin(s.a), hx = hit.x - s.x, hy = hit.y - s.y; at = (hx * c + hy * sn) * nx + (hy * c - hx * sn) * ny; at = Math.max(-s.maxR * 0.5, Math.min(s.maxR * 0.5, at)); }
+    const A = [], B = [];
+    for (let k = 0; k < s.n; k++) if (!s.dead[k]) {
+      const d = s.dx[k] * nx + s.dy[k] * ny - at - off(s.dy[k] * nx - s.dx[k] * ny);
+      (d > 0 ? A : B).push(k);
+      if (s.uv && Math.abs(d) < (SOFT[s.material] ? 0.8 + R() : 0.6)) frayAt(s.uv[k], SOFT[s.material] ? 1 : 2);
+    }
+    if (A.length < 12 || B.length < 12) return false;
+    // the break sheds crumbs of the piece itself
+    for (let q = 0, n = Math.min(26, s.edge.length); q < n; q++) { const k = A[R() * A.length | 0]; if (Math.abs(s.dx[k] * nx + s.dy[k] * ny - at) < 8) { const [x, y] = worldOf(s, k); fling(x, y, s.cr[k], s.cg[k], s.cb[k], s.x, s.y, 0.5); } }
+    const wx = nx * Math.cos(s.a) - ny * Math.sin(s.a), wy = nx * Math.sin(s.a) + ny * Math.cos(s.a);
+    for (const [part, sign] of [[A, 1], [B, -1]]) {
+      const p = subBody(s, part), push = 0.4 + R() * 0.4;
+      p.vx = sign * wx * push; p.vy = sign * wy * push * 0.5 - impact * 0.2; p.va = sign * (0.01 + R() * 0.015); p.bounces = 0; p.hits = 0;
+      out.push(p);
+    }
+    events.push(['crack']);
+    return true;
+  }
   function crumble(s, frac) {   // a few crumbs break off the edges as it hits
     for (let q = 0; q < s.edge.length; q++) {
       if (R() > frac) continue;
@@ -1765,10 +2563,11 @@ function ENGINE(env) {
       if (x >= 0 && x < W && y >= 0 && y < H && grid[y * W + x] === E) set(x, y, ASH);
     }
   }
-  function crack(s, impact, out) {
-    const th = rigid && s.material==='glass' ? (R()-.5)*1.5 : opts.materialAware&&s.material==='wood'?Math.PI/2+(R()-.5)*.3:R()*Math.PI, nx = Math.cos(th), ny = Math.sin(th), off = (R() - 0.5) * s.maxR * 0.4;
+  function crack(s, impact, out, hit) {
+    if (rigid) return split(s, impact, out, hit);
+    const th = s.thermal ? R()*Math.PI : rigid && s.material==='glass' ? (R()-.5)*1.5 : opts.materialAware&&s.material==='wood'?Math.PI/2+(R()-.5)*.3:R()*Math.PI, nx = Math.cos(th), ny = Math.sin(th), off = (R() - 0.5) * s.maxR * 0.4;
     const A = [], B = [];
-    for (let k = 0; k < s.n; k++) (s.dx[k] * nx + s.dy[k] * ny > off ? A : B).push(k);
+    for (let k = 0; k < s.n; k++) if (!s.dead?.[k]) (s.dx[k] * nx + s.dy[k] * ny > off ? A : B).push(k);
     if (A.length < 12 || B.length < 12) return false;
     crumble(s, 0.05);
     for (const [grp, sign] of [[A, 1], [B, -1]]) {
@@ -1778,7 +2577,7 @@ function ENGINE(env) {
       const cx = sx / m, cy = sy / m;
       const p = { x: cx, y: cy - 0.5, vx: s.vx + sign * nx * (0.4 + R() * 0.4), vy: -impact * 0.25, a: 0, va: m < 25000 ? sign * (0.01 + R() * 0.015) : 0, n: m, depth: s.depth + 1, material: s.material, bounces: 0,
         dx: new Float32Array(m), dy: new Float32Array(m), cr: new Uint8Array(m), cg: new Uint8Array(m), cb: new Uint8Array(m), cl: new Uint8Array(m), cm: new Uint8Array(m), edge: null, maxR: 0 };
-      p.hasTexture=s.hasTexture;
+      p.hasTexture=s.hasTexture;p.thermal=s.thermal;
       if(s.uv)p.uv=new Int32Array(m).fill(-1);
       const key = new Set(); const pos = [];
       for (let q = 0; q < m; q++) {
@@ -1961,9 +2760,12 @@ function ENGINE(env) {
       case 'removeSupport': {
         if(!rigid)break;
         const id=owner[ev[2]*W+ev[1]],e=els[id];
+        if(!e)rigid.remove(ev[1],ev[2]);
         if(e?.material==='wood'){
           for(const i of e.cells)if(owner[i]===id)setI(i,E,0);
           els[id]=null;boxGone[id]=1;
+          // The rest of its structure lost nothing itself: make it look for support again.
+          if(e.structure)for(const other of els)if(other?.structure===e.structure)other.structureChecked=-1;
         }
         break;
       }
@@ -1979,6 +2781,7 @@ function ENGINE(env) {
       case 'labBounds': {
         if(!opts.materialAware)break;
         const [,x0,y0,x1,y1]=ev;
+        rigid?.bounds(x0,y0,x1,y1);
         for(let y=Math.max(0,y0);y<=Math.min(H-1,y1);y++)for(let x=Math.max(0,x0);x<=Math.min(W-1,x1);x++){
           if(x>x0+1&&x<x1-1&&y>y0+1&&y<y1-1)continue;
           const i=y*W+x;if(grid[i]===E){grid[i]=SURF;wakeAt(i);}
@@ -1986,7 +2789,7 @@ function ENGINE(env) {
         break;
       }
       case 'jar': { const [, x0, y0, x1, y1] = ev; for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { if (x < 0 || x >= W || y < 0 || y >= H) continue; if (x <= x0 + 1 || x >= x1 - 1 || y >= y1 - 1) { const i = y * W + x; grid[i] = GLASS; life[i] = 0; shade[i] = (R() * 16) | 0; owner[i] = 0; pristine[i] = 0; wakeAt(i); } } break; }
-      case 'clear': { const m = ev[1]; if (m < 0 || m === WATER) fish = []; if (m < 0) { kelp = []; frogs = []; } for (let i = 0; i < N; i++) { const g = grid[i]; if (g !== SURF && g !== WIRE && g !== BULB && (m < 0 || g === m)) { setI(i,E,0); } } parts = []; break; }
+      case 'clear': { const m = ev[1]; if (m < 0 || m === WATER) fish = []; if (m < 0) { kelp = []; frogs = []; } for (let i = 0; i < N; i++) { const g = grid[i]; if (g !== SURF && g !== WIRE && g !== BULB && (m < 0 || g === m)) { setI(i,E,0); } } parts = []; loose = []; break; }
       // Cadence: a black hole at a cell, ['sink', x, y, maxR, steps]
       case 'splash': splash(ev[1], ev[2]); break;
       case 'sink': sinks.push({ x: ev[1], y: ev[2], r: ev[5] ? ev[3] : 2, max: ev[3], grow: ev[5] ? 0 : ev[3] / 100, t: 0, life: ev[4], ate: 0 }); break;   // ev[5]: full size at once (the vacuum)
@@ -1994,10 +2797,10 @@ function ENGINE(env) {
       case 'gust': gusts.push({ x: ev[1], y: ev[2], dx: ev[3], dy: ev[4], len: ev[5], wid: ev[6], t: 0, life: ev[7] }); break;
       case 'worldEffect': {
         if(!opts.materialAware)break;
-        const [,kind,x,y,r,power]=ev;
+        const [,kind,x,y,r,power,hole]=ev;
         if(![x,y,r,power].every(Number.isFinite))break;
         const radius=Math.max(1,Math.min(80,Math.round(r)));
-        rigid?.effect(kind,x,y,radius);
+        rigid?.effect(kind,x,y,radius,Number.isFinite(hole)?hole:0);
         if(kind==='cut'&&intensityScale()>0){
           const rr=Math.max(1,Math.round(radius*.35*Math.sqrt(intensityScale())));
           for(let dy=-rr;dy<=rr;dy++)for(let dx=-rr;dx<=rr;dx++){const xx=Math.round(x+dx),yy=Math.round(y+dy);if(dx*dx+dy*dy>rr*rr||xx<0||xx>=W||yy<0||yy>=H)continue;const i=yy*W+xx;if(grid[i]===PAGE){const m=materialOf(els[owner[i]]?.material);if(m.strength<=5||intensityScale()>1.2)setI(i,E,0);else{char(i,Math.round(100*intensityScale()));pristine[i]=0;wakeAt(i);heatTo(xx,yy,900,.5);}}}
@@ -2011,11 +2814,12 @@ function ENGINE(env) {
             radialImpulse(x,y,radius,Math.max(-6,Math.min(6,power)));
           }
         }
-        else if(kind==='heat'&&intensityScale()>0)for(let dy=-radius;dy<=radius;dy+=2)for(let dx=-radius;dx<=radius;dx+=2){const xx=Math.round(x+dx),yy=Math.round(y+dy);if(dx*dx+dy*dy<=radius*radius&&xx>=0&&xx<W&&yy>=0&&yy<H){heatTo(xx,yy,Math.max(0,Math.min(1500,power*intensityScale())),.85);const i=yy*W+xx;if(grid[i]===PAGE){char(i,Math.round(85*intensityScale()));pristine[i]=0;}wakeAt(i);}}
+        else if(kind==='heat'&&intensityScale()>0)for(let dy=-radius;dy<=radius;dy++)for(let dx=-radius;dx<=radius;dx++){const xx=Math.round(x+dx),yy=Math.round(y+dy),d2=dx*dx+dy*dy;if(d2<=radius*radius&&xx>=0&&xx<W&&yy>=0&&yy<H){const f=1-d2/(radius*radius);if(!(dx&1)&&!(dy&1))heatTo(xx,yy,Math.max(0,Math.min(1500,power*intensityScale()*(.4+.6*f))),.85);const i=yy*W+xx;if(grid[i]===PAGE){const c=Math.round(85*intensityScale()*f*(.85+.3*R()));if(c>2){char(i,c);pristine[i]=0;}}wakeAt(i);}}   // every cell, fading towards the edge (stepping by two left a grid of dots)
         break;
       }
+      case 'slice': if(opts.materialAware){const [,x0,y0,x1,y1]=ev;if([x0,y0,x1,y1].every(Number.isFinite))slice(x0,y0,x1,y1);} break;
       case 'singleStep': opts.singleStep=true; break;
-      case 'dropAt': { const [,x,y,vx,vy]=ev; if(!opts.materialAware||x<0||x>=W||y<0||y>=H)break; const id=owner[y*W+x]; if(!id||!els[id])break; const before=sprites.length; release(id); if(sprites.length>before){const s=sprites[sprites.length-1];s.vx=Math.max(-6,Math.min(6,vx||0));s.vy=Math.max(-6,Math.min(6,vy||0));s.va=0;} break; }
+      case 'dropAt': { const [,x,y,vx,vy,va]=ev; if(!opts.materialAware||x<0||x>=W||y<0||y>=H)break; const id=owner[y*W+x]; if(!id||!els[id])break; const before=sprites.length; release(id); if(sprites.length>before){const s=sprites[sprites.length-1];s.vx=Math.max(-6,Math.min(6,vx||0));s.vy=Math.max(-6,Math.min(6,vy||0));s.va=Math.max(-.08,Math.min(.08,va||0));} break; }
       case 'clearAt': { const [, cx, cy, r] = ev; for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) { if (dx * dx + dy * dy > r * r) continue; const x = cx + dx, y = cy + dy; if (x < 0 || x >= W || y < 0 || y >= H) continue; const i = y * W + x, g = grid[i]; if (g !== SURF && g !== WIRE && g !== BULB && g !== E) { setI(i,E,0); } } break; }
     }
   }
@@ -2050,11 +2854,112 @@ function ENGINE(env) {
   // a see-through colour over the page's cover colour (or over nothing, if nothing needs covering)
   function over(r, g, b, a, cr, cg, cb) { return cr >= 0 ? rgb(cr + (r - cr) * a, cg + (g - cg) * a, cb + (b - cb) * a) : rgba(r, g, b, a * 255); }
 
+  // The top of the water, drawn after the cells: a lone cell sticking up is smoothed away, a one-cell gap filled, and the
+  // surface lifted or lowered by the ripples. Thin films don't dip.
+  const surf = [], underWater = []; let underCol = null, underAt = null, underTop = null;
+  // What lies above a pool, upside down in it: page, pieces and air, tinted and fading with depth, bent by the ripples.
+  let bodyRGB = null; const mirrored = new Map();   // piece -> the cells it was last written to
+  function bodiesForMirror() {
+    if (!bodyRGB || bodyRGB.length !== N) { bodyRGB = new Uint32Array(N); mirrored.clear(); }
+    const alive = new Set(sprites);
+    for (const [s, m] of mirrored) if (!alive.has(s)) { for (const i of m.cells) bodyRGB[i] = 0; mirrored.delete(s); }
+    for (const s of sprites) {
+      if (!s.at || !s.cr) continue;
+      const old = mirrored.get(s), pose = s.pose;
+      if (old && pose && old.x === pose.x && old.y === pose.y && old.a === pose.a && old.n === (s.alive ?? s.n)) continue;   // lying still
+      if (old) for (const i of old.cells) bodyRGB[i] = 0;
+      const cells = [];
+      for (let k = 0; k < s.n; k++) { const i = s.at[k]; if (i >= 0) { bodyRGB[i] = rgb(s.cr[k], s.cg[k], s.cb[k]); cells.push(i); } }
+      mirrored.set(s, { cells, x: pose?.x, y: pose?.y, a: pose?.a, n: s.alive ?? s.n });
+    }
+    // where one piece moved off another, the one still there writes itself again next time
+    for (const [s, m] of mirrored) if (m.cells.length && !bodyRGB[m.cells[0]] ) m.x = NaN;
+  }
+  function mirror(x, top, wave) {
+    const reach = Math.min(30, top - 1), slope = wave ? (waveH[x + 1] - waveH[x - 1]) : 0;
+    for (let yy = top; yy <= Math.min(H - 1, top + reach + 1); yy += CSZ) awake[(yy >> CS) * CW + (x >> CS)] = 1;   // a reflecting pool is redrawn whole every frame
+    for (let k = 1; k <= reach; k++) {
+      const yy = top + k; if (yy >= H) break;
+      const j = yy * W + x; if (grid[j] !== WATER) break;
+      if (!rendered[(yy >> CS) * CW + (x >> CS)]) continue;   // only freshly drawn water, or it would keep darkening
+      const a = 0.4 * Math.pow(1 - k / (reach + 1), 1.4); if (a < 0.03) break;
+      const sx = Math.max(0, Math.min(W - 1, x + Math.round(Math.max(-6, Math.min(6, slope * k * 0.7)) + Math.sin(fc * 0.05 + k * 0.45 + x * 0.08) * k * 0.04)));
+      const sy = top - k; if (sy < 0) break;
+      const q = sy * W + sx, m = grid[q];
+      let c;
+      if (m === PAGE) c = rgb(colR[q], colG[q], colB[q]);
+      else if (bodyRGB[q]) c = bodyRGB[q];
+      else if (m === E || m === SURF || m === WATER || gas[m]) continue;   // empty air shows nothing; only things are reflected
+      else c = buf[q];
+      if (!c) continue;
+      const w = buf[j], wr = w & 255, wg = (w >> 8) & 255, wb = (w >> 16) & 255;
+      const cr = c & 255, cg = (c >> 8) & 255, cb = (c >> 16) & 255;
+      // the reflection is tinted by the water: blue stays, warm colours are dimmed
+      buf[j] = rgb(wr + (cr * 0.8 - wr) * a, wg + (cg * 0.9 - wg) * a, wb + (cb - wb) * a);
+    }
+  }
+  function waterSurface(markDrawn) {
+    bodiesForMirror();
+    // body cells beneath each surface, with how deep they lie; a column keeps its list for a few frames between redraws
+    if (!underCol || underCol.length !== W) { underCol = Array(W).fill(null); underAt = new Int32Array(W); underTop = new Int32Array(W); }
+    const seen = new Set();
+    for (const i of surf) {
+      const x = i % W; if (!seen.has(x)) { seen.add(x); underCol[x] = []; }
+      const list = underCol[x];
+      for (let yy = ((i / W) | 0) + 1, d = 1, wd = 1; yy < H && list.length < 400; yy++, d++) {
+        const j = yy * W + x, m = grid[j];
+        if (m === WATER) wd++;
+        if (bodyRGB[j] && wd < 3) break;   // a few drops lying on a piece don't put it under water
+        if (bodyRGB[j]) { list.push(j, wd); if (d === 1 || !(yy & (CSZ - 1))) { awake[(yy >> CS) * CW + (x >> CS)] = 1; awake[((i / W | 0) >> CS) * CW + (x >> CS)] = 1; } }
+        else if (m !== WATER) break;
+      }
+      underAt[x] = fc; underTop[x] = i;
+    }
+    underWater.length = 0;
+    for (let x = 0; x < W; x++) {
+      const list = underCol[x]; if (!list || !list.length) continue;
+      if (fc - underAt[x] > 6 || grid[underTop[x]] !== WATER || bodyRGB[underTop[x]]) { underCol[x] = null; continue; }   // its surface has gone
+      for (let k = 0; k < list.length; k += 2) if (bodyRGB[list[k]]) underWater.push(list[k], list[k + 1]);
+    }
+    const wave = waveOn && waveH;
+    for (const i of surf) {
+      const x = i % W, y = (i / W) | 0;
+      if (y < 3 || y >= H - 3 || x < 1 || x >= W - 2 || grid[i - W] !== E) continue;
+      const air = buf[i - W], top = buf[i], second = buf[i + W], body = grid[i + 2 * W] === WATER ? buf[i + 2 * W] : second;
+      // the surface drawn at the average height of its neighbours, so steps a cell or two high melt into a line
+      let sum = 0, n = 0;
+      for (let k = -3; k <= 3; k++) {
+        const c = x + k; if (c < 0 || c >= W) continue;
+        for (let d = -3; d <= 3; d++) { const yy = y + d; if (yy < 1 || yy >= H) continue; const j = yy * W + c; if (grid[j] === WATER && grid[j - W] === E) { sum += yy; n++; break; } }
+      }
+      let t = n >= 3 ? Math.round(sum / n) : y;
+      if (t < y && grid[(t) * W + x] !== E) t = y;
+      if (t > y && grid[(t + 2) * W + x] !== WATER) t = y;
+      const o = wave ? Math.max(-2, Math.min(2, Math.round(waveH[x]))) : 0;
+      let nt = t - o;
+      if (o > 0) for (let k = 1; k <= o; k++) if (grid[(t - k) * W + x] !== E) { nt = t - k + 1; break; }
+      if (o < 0 && grid[(t + 3) * W + x] !== WATER) nt = t;
+      if (grid[i + 5 * W] === WATER) mirror(x, nt, wave);
+      if (nt === y) continue;
+      if (nt < y) for (let yy = nt; yy < y; yy++) if (grid[yy * W + x] !== E) { nt = yy + 1; }
+      if (nt === y) continue;
+      for (let yy = Math.min(y, nt), end = Math.max(t, nt) + 1; yy <= end; yy++) {
+        buf[yy * W + x] = yy < nt ? air : yy === nt ? top : yy === nt + 1 ? second : body;
+      }
+      markDrawn(x, Math.min(y, nt) - 1); markDrawn(x, Math.max(t, nt) + 2);
+    }
+    if (wave) for (const i of surf) markDrawn(i % W, (i / W) | 0);
+    surf.length = 0;
+  }
+  let NEAR2 = null;
   function render() {
+    if (!NEAR2 || NEAR2.w !== W) { NEAR2 = [-1, 1, -W, W, -2, 2, -2 * W, 2 * W, -W - 1, -W + 1, W - 1, W + 1]; NEAR2.w = W; }
+    if (rigid) stepWaves();
     const relight = (fc & 1) === 0;
     if (relight) { sweepLight(); spR.fill(0); spG.fill(0); spB.fill(0); }
     for (let c = 0; c < CW * CH; c++) rendered[c] = (opts.materialAware && !rigid && sprites.length>0) || awake[c] || ((c + fc) & 3) === 0 ? 1 : 0;
     depthA.fill(0); liqA.fill(0);
+    const toast = rigid ? 16 : 64;   // scorching lighter than this still shows the real page
     const sharp = opts.sharp, bgR = bodyBg[0], bgG = bodyBg[1], bgB = bodyBg[2];
     for (let y = 0; y < H; y++) {
       const cy = y >> CS, rowC = cy * CW, first = (y & (CSZ - 1)) === 0, last = (y & (CSZ - 1)) === CSZ - 1 || y === H - 1;
@@ -2085,7 +2990,7 @@ function ENGINE(env) {
             const Ly = layer[i];
             let cr = -1, cg = 0, cb = 0;
             if (Ly) {
-              if (m === PAGE && sharp && (opts.materialAware ? life[i] < 64 && textureSource[i] === i : pristine[i] && life[i] === 0)) { buf[i] = 0; lbuf[i] = 0xff000000; depth++; liq = 0; continue; }   // untouched: the real page shows
+              if (m === PAGE && sharp && (opts.materialAware ? life[i] < toast && textureSource[i] === i : pristine[i] && life[i] === 0)) { buf[i] = 0; lbuf[i] = 0xff000000; depth++; liq = 0; continue; }   // untouched: the real page shows
               if (Ly === 2 && !boxGone[boxOf[i]] && !hole[i] && boxCol[boxOf[i]]) { const c = boxCol[boxOf[i]]; cr = c[0]; cg = c[1]; cb = c[2]; } else { cr = bgR; cg = bgG; cb = bgB; }
             }
             let r, g, b;
@@ -2097,8 +3002,22 @@ function ENGINE(env) {
                 buf[i] = c; lbuf[i] = LB(c); depth = 0; liq = 0; continue;
               }
               case BOLT: { buf[i] = rgb(235, 240, 255); lbuf[i] = LB(rgb(190, 205, 255)); depth = 0; liq = 0; continue; }
-              case EMBER: { const k = R(), c = EMB[k < 0.35 ? 0 : k < 0.8 ? 1 : 2]; buf[i] = c; lbuf[i] = LB(c); depth++; liq = 0; continue; }
-              case STEAM: { buf[i] = over(225, 230, 238, 0.12 + Math.min(life[i] / 140, 1) * 0.5, cr, cg, cb); depth = 0; liq = 0; continue; }
+              case EMBER: if (rigid && edge[i]) {   // a steady glow that wanders, brightest where it feeds
+                const t = Math.min(1, life[i] / 24), f = 0.5 + 0.5 * Math.sin(fc * 0.11 + shade[i] * 0.35 + x * 0.2 - y * 0.13);
+                const c = FIREC[Math.min(63, (63 * t * t * (0.3 + 0.36 * f)) | 0)], dim = 0.35 + 0.3 * f;
+                buf[i] = c; lbuf[i] = LB(rgb((c & 255) * dim, ((c >> 8) & 255) * dim * 0.8, ((c >> 16) & 255) * dim * 0.4)); depth++; liq = 0; continue;
+              }
+              { const k = R(), c = EMB[k < 0.35 ? 0 : k < 0.8 ? 1 : 2]; buf[i] = c; lbuf[i] = LB(c); depth++; liq = 0; continue; }
+              case STEAM: {
+                if (rigid) {
+                  // as thick as the steam around it: a stray cell is a faint wisp, a clump is a soft puff (one at a time looked like static)
+                  let n = 0;
+                  if (x > 1 && x < W - 2 && y > 1 && y < H - 2) for (const o of NEAR2) if (grid[i + o] === STEAM) n++;
+                  const lf = 0.35 + Math.min(life[i] / 140, 1) * 0.65;
+                  buf[i] = over(232, 236, 242, Math.min(0.55, (0.03 + n * 0.065) * lf), cr, cg, cb);
+                } else buf[i] = over(225, 230, 238, 0.12 + Math.min(life[i] / 140, 1) * 0.5, cr, cg, cb);
+                depth = 0; liq = 0; continue;
+              }
               case SMOKE: { buf[i] = over(40, 38, 42, Math.min(life[i] / 120, 1) * 0.75, cr, cg, cb); depth = 0; liq = 0; continue; }
               case FUME: { buf[i] = over(170, 235, 110, Math.min(life[i] / 90, 1) * 0.55, cr, cg, cb); depth = 0; liq = 0; continue; }
               case LAVA: {
@@ -2121,7 +3040,23 @@ function ENGINE(env) {
                 const d = Math.min(liq, 50) / 50, f = 1 - d * 0.62;
                 const sh = Math.sin(x * 0.22 + y * 0.13 + fc * 0.07) * 4 + ((shade[i] & 15) - 8) * 0.45;
                 r = (24 + sh * 0.4) * f; g = (125 + sh) * f; b = (188 + sh) * f + 10 * d;
-                if (liq === 0) { r += 70; g += 80; b += 40; } else if (liq === 1) { r += 25; g += 30; b += 15; }
+                if (rigid) {
+                  const below = y + 1 < H ? grid[i + W] : STONE, side = (x > 0 && grid[i - 1] === WATER) || (x + 1 < W && grid[i + 1] === WATER);
+                  const thin = !(x > 0 && grid[i - 1] === WATER && x + 1 < W && grid[i + 1] === WATER);   // a stream, not the middle of a mass
+                  const falling = fv && fv[i] > 1 && thin;
+                  if (liq === 0 && below !== WATER && !side && grid[i - W] !== WATER) { buf[i] = over(150, 205, 238, 0.5, cr, cg, cb); depth = 0; liq = 0; continue; }   // a drop on its own: a soft, see-through bead (bright ones looked like static in spray)
+                  else if (falling) {
+                    // falling water: paler the faster, in streaks that run down with it
+                    const k = Math.min(0.45, fv[i] * 0.03) * (0.35 + (shade[i] & 15) / 18);   // each cell's own shade moves down with it
+                    r += (205 - r) * k; g += (235 - g) * k; b += (250 - b) * k;
+                  } else if (liq === 0) {
+                    r += 105; g += 100; b += 62; if (grid[i - W] === E) surf.push(i);
+                    if (below !== WATER || (y + 2 < H && grid[i + 2 * W] !== WATER)) {   // a thin film on a ledge: glossy, with a glint sliding along
+                      r += 20; g += 18; b += 10;
+                      if (((x * 5 + (fc >> 1)) % 37) === 0) { r = g = b = 255; }
+                    }
+                  } else if (liq === 1) { r += 22; g += 26; b += 14; }
+                } else if (liq === 0) { r += 70; g += 80; b += 40; } else if (liq === 1) { r += 25; g += 30; b += 15; }
                 liq++; depth++; break;
               }
               case OIL: {
@@ -2161,7 +3096,7 @@ function ENGINE(env) {
                 if (((shade[i] + (holoShift >> 2)) & 63) === 0) { r = g = b = 255; }   // a glint
                 depth++; liq = 0; break;
               }
-              case PIXEL: { r = colR[i]; g = colG[i]; b = colB[i]; const sh = ((shade[i] & 15) - 7) * 1.5; r += sh; g += sh; b += sh; scorch(r, g, b, life[i]); r = SR; g = SG; b = SB; depth++; liq = 0; break; }
+              case PIXEL: { r = colR[i]; g = colG[i]; b = colB[i]; const sh = rigid ? ((shade[i] & 7) - 3) * 0.6 : ((shade[i] & 15) - 7) * 1.5; r += sh; g += sh; b += sh; scorch(r, g, b, life[i]); r = SR; g = SG; b = SB; depth++; liq = 0; break; }
               case DRIP: { const gl = (shade[i] & 31) > 27 ? 40 : 10; r = Math.min(255, colR[i] * 1.08 + gl); g = Math.min(255, colG[i] * 1.08 + gl); b = Math.min(255, colB[i] * 1.08 + gl); depth++; break; }
               case WOOD: case PAGE: {
                 if (m === WOOD) {
@@ -2169,7 +3104,7 @@ function ENGINE(env) {
                   r = 118 + grain; g = 74 + grain * 0.6; b = 40 + grain * 0.3;
                 } else { r = colR[i]; g = colG[i]; b = colB[i]; }
                 scorch(r, g, b, life[i]); r = SR; g = SG; b = SB;
-                if (life[i] > 140 && R() < 0.025) { r = 255; g = 120; b = 30; lbuf[i] = LB(rgb(180, 70, 20)); }
+                if (life[i] > 140 && R() < (rigid ? 0.004 : 0.025)) { r = 255; g = 120; b = 30; lbuf[i] = LB(rgb(180, 70, 20)); }
                 depth++; liq = 0; break;
               }
               case WIRE: { const s = shade[i] & 15; r = 26 + s; g = 56 + s; b = 32 + s * 0.5; depth++; liq = 0; break; }
@@ -2227,10 +3162,19 @@ function ENGINE(env) {
       }
     }
     const markDrawn = (x, y) => { awake[(y >> CS) * CW + (x >> CS)] = 1; };   // so next frame redraws and erases it
+    if (rigid && surf.length) waterSurface(markDrawn);
+    bodyGlow.length = 0;
     // falling pieces
     for (const s of sprites) {
       const c = Math.cos(s.a), sn = Math.sin(s.a), rot = s.a !== 0;
+      const still = rigid && s.at && s.moved === false && !s.changed?.size;   // lying still: only where the ground under it was repainted
       for (let k = 0; k < s.n; k++) {
+        if(s.dead && s.dead[k])continue;
+        if(still && s.at[k]>=0 && !rendered[((s.at[k]/W|0)>>CS)*CW+((s.at[k]%W)>>CS)])continue;
+        if(rigid && s.at && (s.glyph || s.hasTexture && s.uv && s.uv[k]>=0 && s.cm[k]===PAGE)){
+          const i=s.at[k];if(i>=0){solid[i]=1;if(s.moved)awake[((i/W|0)>>CS)*CW+((i%W)>>CS)]=1;}
+          continue;
+        }
         if(s.glyph || (rigid && s.uv && s.uv[k]>=0 && s.cm[k]===PAGE && s.hasTexture)){
           const x=Math.round(s.x+c*s.dx[k]-sn*s.dy[k]),y=Math.round(s.y+sn*s.dx[k]+c*s.dy[k]);
           if(x>=0&&x<W&&y>=0&&y<H){solid[y*W+x]=1;markDrawn(x,y);}
@@ -2242,8 +3186,17 @@ function ENGINE(env) {
           const ddx = s.dx[k] + q * 0.5, ddy = s.dy[k] + q * 0.5;
           const x = Math.round(s.x + c * ddx - sn * ddy), y = Math.round(s.y + sn * ddx + c * ddy);
           if (x < 0 || x >= W || y < 0 || y >= H) continue;
-          const i = y * W + x; buf[i] = col; lbuf[i] = 0; markDrawn(x, y);
+          const i = y * W + x; buf[i] = col; lbuf[i] = 0; if(!still)markDrawn(x, y);
         }
+      }
+    }
+    for (const s of sprites) if (s.embers?.size) {
+      const c = Math.cos(s.a), sn = Math.sin(s.a);
+      for (const [k, left] of s.embers) {
+        const x = Math.round(s.x + c * s.dx[k] - sn * s.dy[k]), y = Math.round(s.y + sn * s.dx[k] + c * s.dy[k]);
+        if (x < 0 || x >= W || y < 0 || y >= H) continue;
+        const t = Math.min(1, left / 24), f = 0.5 + 0.5 * Math.sin(fc * 0.11 + k * 0.35), g = FIREC[Math.min(63, (63 * t * t * (0.3 + 0.36 * f)) | 0)], dim = 0.35 + 0.3 * f, i = y * W + x;
+        buf[i] = g; lbuf[i] = LB(rgb((g & 255) * dim, ((g >> 8) & 255) * dim * 0.8, ((g >> 16) & 255) * dim * 0.4)); bodyGlow.push(i, g); markDrawn(x, y);
       }
     }
     // Cadence: fish, three cells: a light head, the body, a darker tail
@@ -2267,8 +3220,17 @@ function ENGINE(env) {
       }
     }
     // sparks and rockets
+    flying.length = 0;
     for (const p of parts) {
       const x = p.x | 0, y = p.y | 0; if (x < 0 || x >= W || y < 0 || y >= H) continue;
+      if (p.kind === 9) { const i = y * W + x; buf[i] = rgb(p.col[0], p.col[1], p.col[2]); flying.push(i, buf[i]); markDrawn(x, y); continue; }
+      if (p.kind === 7) { const i = y * W + x; buf[i] = rgba(p.col[0], p.col[1], p.col[2], 235 * Math.min(1, p.life / 25)); flying.push(i, buf[i]); markDrawn(x, y); continue; }
+      if (p.kind === 8) {
+        const i = y * W + x, f = p.life / p.max, c = FIREC[Math.max(0, Math.min(63, (f * 58 + (R() - 0.5) * 10) | 0))];
+        for (const j of f > 0.45 && x + 1 < W ? [i, i + 1] : [i]) { buf[j] = (c & 0xffffff) | (Math.min(255, 110 + f * 220) << 24); lbuf[j] = LB(rgb((c & 255) * 0.5, ((c >> 8) & 255) * 0.36, ((c >> 16) & 255) * 0.15)); flying.push(j, buf[j]); }
+        markDrawn(x, y); continue;
+      }
+      if (p.kind === 6 && rigid) { const i = y * W + x; buf[i] = rgba(120, 180, 236, 140); lbuf[i] = 0; flying.push(i, buf[i]); markDrawn(x, y); continue; }   // spray: see-through, or a splash looks like static
       if (p.kind === 5 || p.kind === 6) { const i = y * W + x; buf[i] = rgb(p.col[0], p.col[1], p.col[2]); lbuf[i] = 0; markDrawn(x, y); continue; }   // a pixel in flight: its own colour, no glow
       const i = y * W + x, f = Math.max(0.15, p.life / p.max), tw = p.kind === 2 && R() < 0.15 ? 0.3 : 1;
       const c = rgb(p.col[0] * f * tw + 40 * f, p.col[1] * f * tw + 40 * f, p.col[2] * f * tw + 40 * f);
@@ -2325,9 +3287,10 @@ function ENGINE(env) {
     life = new Uint8Array(N); shade = new Uint8Array(N); stamp = new Uint8Array(N); pristine = new Uint8Array(N); fv = new Uint8Array(N); moisture = new Uint8Array(N); textureSource = opts.materialAware ? new Int32Array(N).fill(-1) : null;
     for (let i = 0; i < N; i++) { shade[i] = (R() * 256) | 0; if (grid[i] === PAGE) { pristine[i] = 1; if(textureSource) textureSource[i]=i; } }
     buriedLayers=new Map(msg.buriedLayers||[]);exposedLayers=new Map();
+    if (rigid) growFuel();
     initGrid = grid.slice();
     els = [null];
-    for (const e of msg.els) els.push({ cells: [], total: 0, lost: 0, glyph:e.glyph, children: e.children, thresh: e.thresh, isBox: e.isBox, structure:e.structure, anchor:e.anchor, material: e.material || 'legacy' });
+    for (const e of msg.els) els.push({ cells: [], total: 0, lost: 0, divider:e.divider, glyph:e.glyph, children: e.children, thresh: e.thresh, isBox: e.isBox, structure:e.structure, anchor:e.anchor, material: e.material || 'legacy' });
     for (let i = 0; i < N; i++) { const o = owner[i]; if (o && els[o]) els[o].cells.push(i); }
     for (let id = 1; id < els.length; id++) {const e=els[id];e.total=e.cells.length;e.supportY=e.cells.reduce((y,c)=>Math.max(y,(c/W)|0),-1);}
     boxGone = new Uint8Array(els.length + 1);
@@ -2341,7 +3304,7 @@ function ENGINE(env) {
     awake = new Uint8Array(CW * CH).fill(1); awakeNext = new Uint8Array(CW * CH).fill(1);
     depthA = new Int16Array(W); liqA = new Int16Array(W); depthB = new Int16Array(CH * W); liqB = new Int16Array(CH * W); rendered = new Uint8Array(CW * CH);
     mark = new Uint8Array(N); hole = new Uint8Array(N);
-    parts = []; sprites = []; flash = 0; shake = 0;
+    parts = []; sprites = []; loose = []; shield = null; flash = 0; shake = 0;
     if (old) remap(old, msg.map);
     else if (msg.saved) applySave(msg.saved);
     for (let id = 1; id < els.length; id++) {   // count what each piece has already lost
@@ -2412,10 +3375,11 @@ function ENGINE(env) {
     const counts = {};
     for (let i = 0; i < N; i++) counts[grid[i]] = (counts[grid[i]] || 0) + 1;
     let aw = 0; for (const v of awake) aw += v;
-    return { W, H, displaced:rigid?.displaced, intensity:intensityScale()*.6, simulationSteps, bodies:opts.materialAware?sprites.map(s=>({id:s.bodyIdentity,glyph:s.glyph,strain:s.strain,damage:s.damage,wet:s.wet,parent:s.parentIdentity,material:s.material,mass:s.n*materialOf(s.material).density,x:s.x,y:s.y,vx:s.vx,vy:s.vy,angle:s.a,angularVelocity:s.va})):[], counts, structures: els.map((e,id)=>e?.structure?{id,group:e.structure,anchor:!!e.anchor,total:e.total,lost:e.lost,remaining:e.cells.reduce((n,i)=>n+(grid[i]===PAGE&&owner[i]===id?1:0),0)}:null).filter(Boolean), awake: aw, chunks: CW * CH, sprites: sprites.length, parts: parts.length, stepMs, renderMs, wind, bulbs: bulbs.map(b => [b.ox, b.cy]), sag: Array.from(sagExtra), released: els.filter(e => e === null).length };
+    return { W, H, displaced:rigid?.displaced, intensity:intensityScale()*.6, simulationSteps, bodies:opts.materialAware?sprites.map(s=>({id:s.bodyIdentity,glyph:s.glyph,strain:s.strain,damage:s.damage,wet:s.wet,parent:s.parentIdentity,material:s.material,mass:(s.alive??s.n)*materialOf(s.material).density,x:s.x,y:s.y,vx:s.vx,vy:s.vy,angle:s.a,angularVelocity:s.va})):[], counts, structures: els.map((e,id)=>e?.structure?{id,group:e.structure,anchor:!!e.anchor,total:e.total,lost:e.lost,remaining:e.cells.reduce((n,i)=>n+(grid[i]===PAGE&&owner[i]===id?1:0),0)}:null).filter(Boolean), awake: aw, chunks: CW * CH, sprites: sprites.length, parts: parts.length, stepMs, renderMs, wind, bulbs: bulbs.map(b => [b.ox, b.cy]), sag: Array.from(sagExtra), released: els.filter(e => e === null).length };
   }
 
   // ---------- frame ----------
+  let notes = null;   // per chunk: what the texture renderer is told about the standing page
   function frame(msg) {
     holoShift = (gen * 0.6 + (opts.tilt || 0) * 48) | 0;   // Cadence: holo drifts with time and tilt
     const b = msg.bufs;
@@ -2447,22 +3411,56 @@ function ENGINE(env) {
     const textureFragments=textureSource ? sprites.filter(s=>s.uv).map(s=>{
       const pose={x:s.x,y:s.y,a:s.a,damage:s.damage};
       if(s.glyph)return {...pose,glyph:s.glyph,n:s.n,originX:s.originX,originY:s.originY};
-      const id=s.bodyIdentity,revision=s.revision||0;
-      if(rigid && !s.damage && cached.get(id)===revision)return {...pose,id,revision};
-      return {...pose,id,revision,dx:s.dx,dy:s.dy,uv:s.uv,life:s.cl};
+      const id=s.bodyIdentity,whole=!s.bent && (!s.parentIdentity || s.whole===true);
+      const base=s.revision||0;
+      if(s.changed?.size)s.revision=base+1;
+      const revision=s.revision||0,origin={ox:s.dx[0],oy:s.dy[0]};
+      if(rigid && s.changed?.size && !s.damage && cached.get(id)===base){
+        const changes=[];for(const k of s.changed)changes.push(s.dead[k]?-1:s.uv[k],s.cl[k],s.lx[k],s.ly[k]);
+        s.changed.clear();
+        return {...pose,...origin,id,revision,whole,changes};
+      }
+      s.changed?.clear();
+      if(rigid && !s.damage && cached.get(id)===revision)return {...pose,...origin,id,revision,whole};
+      return {...pose,...origin,id,revision,whole,dx:s.dx,dy:s.dy,uv:s.uv,life:s.cl};
     }) : [];
-    const textureDamage=textureSource ? new Uint8Array(N) : null;
+    let textureDamage=null;
     const textureEmpty=[],textureScorch=[],textureSettled=[];
-    if(textureSource)for(let i=0;i<N;i++){
-      if(grid[i]===PAGE && textureSource[i]===i){
-        if(life[i]>=64){textureDamage[i]=2;textureScorch.push(i,life[i]);}
-      }else{
-        textureDamage[i]=1;
-        if(grid[i]===E && layer[i])textureEmpty.push(i);
-        if(grid[i]===PAGE && textureSource[i]>=0)textureSettled.push(i,textureSource[i],life[i]);
+    if(textureSource && rigid){
+      // Only what was redrawn can have changed; every chunk is redrawn at least each fourth frame.
+      if(!notes || notes.damage.length!==N || notes.gen!==gen)notes={gen,damage:new Uint8Array(N),scorch:[],settled:[],fresh:true};
+      for(let cy=0;cy<CH;cy++)for(let cx=0;cx<CW;cx++){
+        const c=cy*CW+cx;
+        if(rendered[c] || notes.fresh){
+          const scorched=[],moved=[],x1=Math.min(W,(cx+1)<<CS),y1=Math.min(H,(cy+1)<<CS);
+          for(let y=cy<<CS;y<y1;y++)for(let i=y*W+(cx<<CS),end=y*W+x1;i<end;i++){
+            let d=1;
+            if(grid[i]===PAGE){
+              if(textureSource[i]===i){d=0;if(life[i]>=16){d=2;scorched.push(i,life[i]);}}
+              else if(textureSource[i]>=0)moved.push(i,textureSource[i],life[i]);
+            }
+            notes.damage[i]=d;
+          }
+          notes.scorch[c]=scorched;notes.settled[c]=moved;
+        }
+        for(const v of notes.scorch[c])textureScorch.push(v);
+        for(const v of notes.settled[c])textureSettled.push(v);
+      }
+      notes.fresh=false;
+      textureDamage=notes.damage.slice();
+    }else if(textureSource){
+      textureDamage=new Uint8Array(N);
+      for(let i=0;i<N;i++){
+        if(grid[i]===PAGE && textureSource[i]===i){
+          if(life[i]>=64){textureDamage[i]=2;textureScorch.push(i,life[i]);}
+        }else{
+          textureDamage[i]=1;
+          if(grid[i]===E && layer[i])textureEmpty.push(i);   // the rigid renderer reveals these itself
+          if(grid[i]===PAGE && textureSource[i]>=0)textureSettled.push(i,textureSource[i],life[i]);
+        }
       }
     }
-    const out = { t: 'frame', sink:rigid?.sink, detached:rigid?els.flatMap((e,i)=>!e&&i?[i]:[]):undefined, exposedLayers:Array.from(exposedLayers).filter(([i,id])=>grid[i]===PAGE&&owner[i]===id), textureEmpty, textureScorch, textureSettled, textureFragments, textureDamage, gen, quiet: aw === 0 && !parts.length && !sprites.length && !bulbs.length, bufs: b, flash: opts.reduced ? Math.min(flash, 0.25) : flash, shake: opts.reduced ? 0 : shake, wind, events, fire: fireCount, lightsBottom, W, H, snowLights: opts.snowing ? bulbs.map(b => [b.cx, b.cy, b.col, b.br]) : [] };
+    const out = { t: 'frame', sink:rigid?.sink, detached:rigid?els.flatMap((e,i)=>!e&&i?[i]:[]):undefined, exposedLayers:Array.from(exposedLayers).filter(([i,id])=>grid[i]===PAGE&&owner[i]===id), textureEmpty, textureScorch, textureSettled, textureFragments, textureDamage, fray: rigid ? fray.splice(0) : undefined, underWater: rigid ? underWater.splice(0) : undefined, flying: rigid ? bodyGlow.concat(flying) : undefined, gen, quiet: aw === 0 && !parts.length && !sprites.length && !bulbs.length, bufs: b, flash: opts.reduced ? Math.min(flash, 0.25) : flash, shake: opts.reduced ? 0 : shake, wind, events, fire: fireCount, lightsBottom, W, H, snowLights: opts.snowing ? bulbs.map(b => [b.cx, b.cy, b.col, b.br]) : [] };
     env.post(out, [...(textureDamage?[textureDamage.buffer]:[]),b.buf, b.lbuf, b.ov, b.heat, b.solid, ...(b.material ? [b.material] : [])]);
     flash *= 0.7; shake *= 0.85;
   }
@@ -2484,7 +3482,7 @@ function ENGINE(env) {
         case 'holo': holoSheet = msg.rgb ? new Uint8Array(msg.rgb) : null; holoSize = msg.size | 0; awake && awake.fill(1); break;   // Cadence: the foil sheet for HOLO
         case 'frame': frame(msg); break;
         case 'save': { const ab = encodeSave(); env.post({ t: 'saved', gen, data: ab }, [ab]); break; }
-        case 'stats': env.post({ t: 'stats', id: msg.id, data: stats() }); break;
+        case 'stats': env.post({ t: 'stats', id: msg.id, data: awake ? stats() : null }); break;   // asked before the first world: answer, or the caller waits forever
       }
     } catch (err) {
       env.post({ t: 'error', message: String(err && err.stack || err) });
