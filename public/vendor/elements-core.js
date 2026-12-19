@@ -312,6 +312,13 @@ function ENGINE(env) {
   const shielded = j => shield !== null && shield[j] > simulationSteps;
   const burns = j => grid[j] === PAGE && materialOf(els[owner[j]]?.material).burn > 0.3 && moisture[j] < 60 && !shielded(j);
   function burnEdge(i, x, y) {
+    if (rigid) for (const j of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i - W, i + W]) {
+      if (j >= 0 && j < N && grid[j] === PAGE && moisture[j] > 90) {   // the paper beside it is soaked: out, with a hiss of steam
+        edge[i] = 0; hole[i] = 1; setI(i, PIXEL, rr(170, 215)); colR[i] = 70; colG[i] = 62; colB[i] = 56;
+        if (R() < 0.3 && y > 0 && grid[i - W] === E) setI(i - W, STEAM, rr(40, 90));
+        return;
+      }
+    }
     fireCount++;
     heatTo(x, y, 260, 0.02);
     let feeding = false;
@@ -759,8 +766,44 @@ function ENGINE(env) {
         if (m !== E) moisture[j] = Math.min(255, moisture[j] + 70);
       }
     }
+    // Paper drinks water: wherever water touches a card from any side it soaks there, and the damp spreads through
+    // the card a few cells a pass, quickly in paper, slowly in wood, not at all in glass, metal, stone or plastic.
+    waterSeen = grid.indexOf(WATER) >= 0;
+    for (let i = grid.indexOf(WATER); i >= 0; i = grid.indexOf(WATER, i + 1)) {
+      const x = i % W;
+      for (const j of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i - W, i + W]) {
+        if (j < 0 || j >= N || grid[j] !== PAGE || moisture[j] >= 250) continue;
+        if (!WICK[els[owner[j]]?.material]) continue;
+        moisture[j] = 255; if (wick.length < 30000) wick.push(j);
+      }
+    }
+    for (let ring = 0; ring < 3 && wick.length; ring++) {
+      const next = [];
+      for (const i of wick) {
+        const m = moisture[i]; if (m < 90 || grid[i] !== PAGE) continue;
+        const x = i % W;
+        for (let n = 0; n < 8; n++) {   // diagonals too, a little further: a round patch, not a diamond
+          const dx = DX8[n], dy = DY8[n]; if (x + dx < 0 || x + dx >= W) continue;
+          const j = i + dx + dy * W;
+          if (j < 0 || j >= N || grid[j] !== PAGE) continue;
+          const loss = WICK[els[owner[j]]?.material]; if (!loss) continue;
+          const v = m - (dx && dy ? loss * 1.41 : loss); if (moisture[j] >= v) continue;
+          moisture[j] = v; if (next.length < 30000) next.push(j);
+        }
+      }
+      wick = next;
+    }
     for (let k = N >> 6; k > 0; k--) { const j = (R() * N) | 0; if (moisture[j]) moisture[j] = Math.max(0, moisture[j] - 12); }   // and it dries again
+    if (simulationSteps % 16 === 0 && (wetCells.length || wick.length || waterSeen)) {   // what is damp, and how damp, for drawing it darker
+      const list = [];
+      for (let i = 0; i < N; i++) if (moisture[i] > 50 && grid[i] === PAGE && list.length < 120000) list.push(i * 16 + (moisture[i] >> 4));
+      wetCells = list; wetFresh = true;
+    }
   }
+  let wetCells = [], wetFresh = false, waterSeen = false;
+  const DX8 = [-1, 1, 0, 0, -1, 1, -1, 1], DY8 = [0, 0, -1, 1, -1, -1, 1, 1];
+  const WICK = { paper: 3, ink: 3, panel: 5, legacy: 4, wood: 14 };   // how much dampness is lost per cell it travels
+  let wick = [];
   function iceStep() {
     if (!iceFalling && simulationSteps % 12) return;
     if (!iceSeen || iceSeen.length !== N) iceSeen = new Uint8Array(N);
@@ -1477,6 +1520,33 @@ function ENGINE(env) {
   // Rigid worlds only: a deck carries its own weight and whatever rests on it. Too long a span for its depth
   // cracks from the stretched side until it parts, and a piece that no longer balances on its posts falls.
   let zone = null;
+  // Bend a part towards the sag it should have, one cell per column per check; columns spring back when unloaded.
+  // Each column's cells keep showing their own part of the picture as they move.
+  function sagPart(deck, part, sagTo) {
+    if (!deck.sagAt) deck.sagAt = new Map();
+    const cols = new Map();
+    for (const i of part) { const x = i % W; if (!cols.has(x)) cols.set(x, []); cols.get(x).push(i); }
+    const moved = new Map();
+    for (const [x, cells] of cols) {
+      const cur = deck.sagAt.get(x) || 0, want = sagTo.get(x) || 0;
+      if (want === cur) continue;
+      cells.sort((a, b) => b - a);   // bottom first
+      if (want > cur) {
+        const below = cells[0] + W;
+        if (below >= N || (grid[below] !== E && !gas[grid[below]])) continue;   // something under it: it rests there
+        for (const i of cells) { swap(i, i + W); moved.set(i, i + W); }
+        deck.sagAt.set(x, cur + 1);
+      } else {
+        const above = cells[cells.length - 1] - W;
+        if (above < 0 || (grid[above] !== E && !gas[grid[above]])) continue;
+        for (let k = cells.length - 1; k >= 0; k--) { swap(cells[k], cells[k] - W); moved.set(cells[k], cells[k] - W); }
+        deck.sagAt.set(x, cur - 1);
+      }
+    }
+    if (!moved.size) return;
+    const touched = new Set(); for (const [i] of moved) { const e = els[owner[i]] || els[owner[moved.get(i)]]; if (e) touched.add(e); }
+    for (const e of touched) e.cells = e.cells.map(i => moved.has(i) ? moved.get(i) : i);   // the element follows its cells
+  }
   function checkLoads() {
     if (simulationSteps % 4) return;
     const groups = new Map();
@@ -1522,6 +1592,7 @@ function ENGINE(env) {
         // [from, to, length factor, where it bends most]: spans between posts, then the overhang at each end
         const spans = [[left, feet[0], 1.5, 1], [feet[feet.length - 1], right, 1.5, 0]];
         for (let k = 1; k < feet.length; k++) if (feet[k] - feet[k - 1] > 2) spans.push([feet[k - 1], feet[k], 1, 0.5]);
+        const sagTo = new Map();   // how far each column of this part would bend down under what it carries
         for (const [a, b, factor, at] of spans) {
           if (b - a < 6) continue;
           let load = 0;
@@ -1530,12 +1601,17 @@ function ENGINE(env) {
             if (share > 0 && s.y < top && Math.abs(s.vy) < 1 && s.y + s.maxR > top - 4) load += share * s.n * materialOf(s.material).density;
           }
           const length = (b - a) * factor * Math.sqrt(1 + load / ((b - a) * thick * materialOf(deck.material).density));
+          for (let x = a; x <= b; x++) {   // sagging before it cracks: deeper the longer and more loaded the span, for its depth
+            const t = (x - a) / (b - a), bend = at === 0.5 ? 4 * t * (1 - t) : at ? t * t : (1 - t) * (1 - t);
+            if (!under.has(x)) sagTo.set(x, Math.max(sagTo.get(x) || 0, Math.min(7, Math.round(0.45 * Math.max(0, length - 3 * thick) * bend / thick))));
+          }
           for (let x = a + 2; x <= b - 2; x++) {
             const t = (x - a) / (b - a), bend = at === 0.5 ? 4 * t * (1 - t) : at ? t * t : (1 - t) * (1 - t);
             const strain = length * Math.sqrt(bend) / Math.max(1, depth.get(x) || 1);
             if (!worst || strain > worst.strain) worst = { strain, x, below: at === 0.5, part, depth, thick };
           }
         }
+        sagPart(deck, part, sagTo);
       }
       for (const i of loose) zone[i] = 0;
       if (!worst || worst.strain < 10) { deck.cracking = null; continue; }
@@ -2939,7 +3015,9 @@ function ENGINE(env) {
       let nt = t - o;
       if (o > 0) for (let k = 1; k <= o; k++) if (grid[(t - k) * W + x] !== E) { nt = t - k + 1; break; }
       if (o < 0 && grid[(t + 3) * W + x] !== WATER) nt = t;
-      if (grid[i + 5 * W] === WATER) mirror(x, nt, wave);
+      // only a still pool reflects: a falling column would mirror a different thing in every column, in stripes
+      if (grid[i + 5 * W] === WATER && grid[i - 1] === WATER && grid[i + 1] === WATER && !(fv && (fv[i] > 1 || fv[i + W] > 1 || fv[i + 3 * W] > 1))
+        && grid[i - 2] === WATER && grid[i + 2] === WATER) mirror(x, nt, wave);
       if (nt === y) continue;
       if (nt < y) for (let yy = nt; yy < y; yy++) if (grid[yy * W + x] !== E) { nt = yy + 1; }
       if (nt === y) continue;
@@ -3044,7 +3122,7 @@ function ENGINE(env) {
                   const below = y + 1 < H ? grid[i + W] : STONE, side = (x > 0 && grid[i - 1] === WATER) || (x + 1 < W && grid[i + 1] === WATER);
                   const thin = !(x > 0 && grid[i - 1] === WATER && x + 1 < W && grid[i + 1] === WATER);   // a stream, not the middle of a mass
                   const falling = fv && fv[i] > 1 && thin;
-                  if (liq === 0 && below !== WATER && !side && grid[i - W] !== WATER) { buf[i] = over(150, 205, 238, 0.5, cr, cg, cb); depth = 0; liq = 0; continue; }   // a drop on its own: a soft, see-through bead (bright ones looked like static in spray)
+                  if (liq === 0 && below !== WATER && !side && grid[i - W] !== WATER) { buf[i] = over(150, 205, 238, below === E || gas[below] ? 0.28 : 0.5, cr, cg, cb); depth = 0; liq = 0; continue; }   // a drop on its own: a soft, see-through bead (bright ones looked like static in spray)
                   else if (falling) {
                     // falling water: paler the faster, in streaks that run down with it
                     const k = Math.min(0.45, fv[i] * 0.03) * (0.35 + (shade[i] & 15) / 18);   // each cell's own shade moves down with it
@@ -3056,6 +3134,7 @@ function ENGINE(env) {
                       if (((x * 5 + (fc >> 1)) % 37) === 0) { r = g = b = 255; }
                     }
                   } else if (liq === 1) { r += 22; g += 26; b += 14; }
+                  if (!side && x > 0 && x + 1 < W) { buf[i] = over(r, g, b, 0.5, cr, cg, cb); liq++; depth++; continue; }   // a jet one cell wide is spray, not a solid line
                 } else if (liq === 0) { r += 70; g += 80; b += 40; } else if (liq === 1) { r += 25; g += 30; b += 15; }
                 liq++; depth++; break;
               }
@@ -3230,7 +3309,7 @@ function ENGINE(env) {
         for (const j of f > 0.45 && x + 1 < W ? [i, i + 1] : [i]) { buf[j] = (c & 0xffffff) | (Math.min(255, 110 + f * 220) << 24); lbuf[j] = LB(rgb((c & 255) * 0.5, ((c >> 8) & 255) * 0.36, ((c >> 16) & 255) * 0.15)); flying.push(j, buf[j]); }
         markDrawn(x, y); continue;
       }
-      if (p.kind === 6 && rigid) { const i = y * W + x; buf[i] = rgba(120, 180, 236, 140); lbuf[i] = 0; flying.push(i, buf[i]); markDrawn(x, y); continue; }   // spray: see-through, or a splash looks like static
+      if (p.kind === 6 && rigid) { const i = y * W + x; buf[i] = rgba(120, 180, 236, 105); lbuf[i] = 0; flying.push(i, buf[i]); markDrawn(x, y); continue; }   // spray: see-through, or a splash looks like static
       if (p.kind === 5 || p.kind === 6) { const i = y * W + x; buf[i] = rgb(p.col[0], p.col[1], p.col[2]); lbuf[i] = 0; markDrawn(x, y); continue; }   // a pixel in flight: its own colour, no glow
       const i = y * W + x, f = Math.max(0.15, p.life / p.max), tw = p.kind === 2 && R() < 0.15 ? 0.3 : 1;
       const c = rgb(p.col[0] * f * tw + 40 * f, p.col[1] * f * tw + 40 * f, p.col[2] * f * tw + 40 * f);
@@ -3304,7 +3383,7 @@ function ENGINE(env) {
     awake = new Uint8Array(CW * CH).fill(1); awakeNext = new Uint8Array(CW * CH).fill(1);
     depthA = new Int16Array(W); liqA = new Int16Array(W); depthB = new Int16Array(CH * W); liqB = new Int16Array(CH * W); rendered = new Uint8Array(CW * CH);
     mark = new Uint8Array(N); hole = new Uint8Array(N);
-    parts = []; sprites = []; loose = []; shield = null; flash = 0; shake = 0;
+    parts = []; sprites = []; loose = []; shield = null; wick = []; wetCells = []; wetFresh = true; flash = 0; shake = 0;
     if (old) remap(old, msg.map);
     else if (msg.saved) applySave(msg.saved);
     for (let id = 1; id < els.length; id++) {   // count what each piece has already lost
@@ -3375,7 +3454,7 @@ function ENGINE(env) {
     const counts = {};
     for (let i = 0; i < N; i++) counts[grid[i]] = (counts[grid[i]] || 0) + 1;
     let aw = 0; for (const v of awake) aw += v;
-    return { W, H, displaced:rigid?.displaced, intensity:intensityScale()*.6, simulationSteps, bodies:opts.materialAware?sprites.map(s=>({id:s.bodyIdentity,glyph:s.glyph,strain:s.strain,damage:s.damage,wet:s.wet,parent:s.parentIdentity,material:s.material,mass:(s.alive??s.n)*materialOf(s.material).density,x:s.x,y:s.y,vx:s.vx,vy:s.vy,angle:s.a,angularVelocity:s.va})):[], counts, structures: els.map((e,id)=>e?.structure?{id,group:e.structure,anchor:!!e.anchor,total:e.total,lost:e.lost,remaining:e.cells.reduce((n,i)=>n+(grid[i]===PAGE&&owner[i]===id?1:0),0)}:null).filter(Boolean), awake: aw, chunks: CW * CH, sprites: sprites.length, parts: parts.length, stepMs, renderMs, wind, bulbs: bulbs.map(b => [b.ox, b.cy]), sag: Array.from(sagExtra), released: els.filter(e => e === null).length };
+    return { W, H, damp: wetCells.length, displaced:rigid?.displaced, intensity:intensityScale()*.6, simulationSteps, bodies:opts.materialAware?sprites.map(s=>({id:s.bodyIdentity,glyph:s.glyph,strain:s.strain,damage:s.damage,wet:s.wet,parent:s.parentIdentity,material:s.material,mass:(s.alive??s.n)*materialOf(s.material).density,x:s.x,y:s.y,vx:s.vx,vy:s.vy,angle:s.a,angularVelocity:s.va})):[], counts, structures: els.map((e,id)=>e?.structure?{id,group:e.structure,anchor:!!e.anchor,total:e.total,lost:e.lost,remaining:e.cells.reduce((n,i)=>n+(grid[i]===PAGE&&owner[i]===id?1:0),0)}:null).filter(Boolean), awake: aw, chunks: CW * CH, sprites: sprites.length, parts: parts.length, stepMs, renderMs, wind, bulbs: bulbs.map(b => [b.ox, b.cy]), sag: Array.from(sagExtra), released: els.filter(e => e === null).length };
   }
 
   // ---------- frame ----------
@@ -3388,7 +3467,7 @@ function ENGINE(env) {
     view = msg.view; events = [];
     if (msg.input) for (const ev of msg.input) handleInput(ev);
     let t0 = performance.now();
-    if (!opts.paused || opts.singleStep) {
+    for (let stepsDue = opts.paused ? (opts.singleStep ? 1 : 0) : Math.max(1, Math.min(2, msg.steps | 0 || 1)); stepsDue > 0; stepsDue--) {
       opts.singleStep=false;simulationSteps++;
       if (opts.storm && view.top < H) {
         for (let n = 0; n < 2; n++) { const x = (R() * W) | 0, i = view.top * W + x; if (grid[i] === E && R() < 0.5) set(x, view.top, WATER); }
@@ -3460,7 +3539,7 @@ function ENGINE(env) {
         }
       }
     }
-    const out = { t: 'frame', sink:rigid?.sink, detached:rigid?els.flatMap((e,i)=>!e&&i?[i]:[]):undefined, exposedLayers:Array.from(exposedLayers).filter(([i,id])=>grid[i]===PAGE&&owner[i]===id), textureEmpty, textureScorch, textureSettled, textureFragments, textureDamage, fray: rigid ? fray.splice(0) : undefined, underWater: rigid ? underWater.splice(0) : undefined, flying: rigid ? bodyGlow.concat(flying) : undefined, gen, quiet: aw === 0 && !parts.length && !sprites.length && !bulbs.length, bufs: b, flash: opts.reduced ? Math.min(flash, 0.25) : flash, shake: opts.reduced ? 0 : shake, wind, events, fire: fireCount, lightsBottom, W, H, snowLights: opts.snowing ? bulbs.map(b => [b.cx, b.cy, b.col, b.br]) : [] };
+    const out = { t: 'frame', sink:rigid?.sink, detached:rigid?els.flatMap((e,i)=>!e&&i?[i]:[]):undefined, exposedLayers:Array.from(exposedLayers).filter(([i,id])=>grid[i]===PAGE&&owner[i]===id), textureEmpty, textureScorch, textureSettled, textureFragments, textureDamage, fray: rigid ? fray.splice(0) : undefined, underWater: rigid ? underWater.splice(0) : undefined, wet: rigid && wetFresh ? (wetFresh = false, wetCells) : undefined, flying: rigid ? bodyGlow.concat(flying) : undefined, gen, quiet: aw === 0 && !parts.length && !sprites.length && !bulbs.length, bufs: b, flash: opts.reduced ? Math.min(flash, 0.25) : flash, shake: opts.reduced ? 0 : shake, wind, events, fire: fireCount, lightsBottom, W, H, snowLights: opts.snowing ? bulbs.map(b => [b.cx, b.cy, b.col, b.br]) : [] };
     env.post(out, [...(textureDamage?[textureDamage.buffer]:[]),b.buf, b.lbuf, b.ov, b.heat, b.solid, ...(b.material ? [b.material] : [])]);
     flash *= 0.7; shake *= 0.85;
   }
