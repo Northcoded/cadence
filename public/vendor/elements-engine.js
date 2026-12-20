@@ -147,7 +147,7 @@
       },
       draw(p) {
         gl.viewport(0, 0, canvas.width, canvas.height);
-        gl.uniform2f(uni.size, W, H); gl.uniform1f(uni.glow, p.glow); gl.uniform1f(uni.flash, p.flash); gl.uniform1f(uni.heatOn, p.heatOn ? 1 : 0); gl.uniform1f(uni.lit, p.lit ? 1 : 0); gl.uniform1f(uni.style, p.style || 0);
+        gl.uniform2f(uni.size, W, H); gl.uniform1f(uni.glow, p.glow); gl.uniform1f(uni.flash, p.flash); gl.uniform1f(uni.heatOn, p.heatOn ? 1 : 0); gl.uniform1f(uni.lit, p.lit ? p.aura : 0); gl.uniform1f(uni.style, p.style || 0);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
       }
     };
@@ -190,7 +190,7 @@
           const c4 = l4.getContext('2d'); c4.globalCompositeOperation = 'source-over'; c4.clearRect(0, 0, l4.width, l4.height); c4.drawImage(l3, 0, 0, l4.width, l4.height);
           c4.globalCompositeOperation = 'lighter'; for (let k = 0; k < 3; k++) c4.drawImage(l4, 0, 0); c4.globalCompositeOperation = 'source-over';   // spread thin, so brighten it
           c3.globalCompositeOperation = 'copy'; c3.drawImage(l4, 0, 0, l3.width, l3.height); c3.globalCompositeOperation = 'source-over';   // up in two steps: round, not blocky
-          ctx.globalAlpha = Math.min(0.9, 0.5 + p.glow); ctx.drawImage(l3, 0, 0, DW, DH);   // the wide light on the page
+          ctx.globalAlpha = Math.min(0.9, 0.5 + p.glow) * p.aura; ctx.drawImage(l3, 0, 0, DW, DH);   // the wide light on the page
           }
           ctx.globalAlpha = 1;
         }
@@ -251,6 +251,7 @@
         case 'launch': this.tone(500, 1700, 0.7, 0.035, 0, 'sine'); this.hit(0.6, 4000, 1, 0.05, 0, 'highpass', 0.05); break;
         case 'burst': this.hit(0.5, 900, 0.8, 0.45, 0, 'lowpass'); for (let k = 0; k < 10; k++) this.hit(0.04, 2500 + R() * 3000, 4, 0.08, 0.15 + R() * 0.9); break;
         case 'explode': this.hit(0.9, 220, 0.7, 0.7, 0, 'lowpass'); this.tone(90, 35, 0.6, 0.35, 0, 'sine'); break;
+        case 'hiss': this.hit(.19, 3700, .8, .065, 0, 'highpass', .012); break;
         case 'crack': this.hit(0.12, 1800, 2, 0.25); break;
         case 'land': if (ev[1] > 300) this.hit(0.25, 260, 1, 0.3, 0, 'lowpass'); break;
       }
@@ -624,6 +625,7 @@
     }
     function sendInit(L, remapFrom) {
       gen++;
+      fray.clear();
       textureAtlas=L.textures; textureUnder=L.under; textureOwners=L.owner.slice(); textureBackdrop=L.bodyBg; textureStructuralIds=new Set(L.els.flatMap((e,k)=>e.structure?[k+1,...e.children]:[]));
       if(textureCanvas){textureCanvas.width=Math.ceil(L.W*CELL*DPR);textureCanvas.height=Math.ceil(L.H*CELL*DPR);textureCanvas.style.width=L.W*CELL+'px';textureCanvas.style.height=L.H*CELL+'px';textureMask=document.createElement('canvas');textureMask.width=textureCanvas.width;textureMask.height=textureCanvas.height;}
       const msg = { t: 'init', captured:cfg.rigid?L.textures.map(t=>t.id):[], rigid: !!cfg.rigid, materialAware: !!cfg.materialAware, buriedLayers: Array.from(L.buried||[]), gen, W: L.W, H: L.H, grid: L.grid, colR: L.colR, colG: L.colG, colB: L.colB, owner: L.owner, layer: L.layer, boxOf: L.boxOf, els: L.els, boxCol: L.boxCol, bodyBg: L.bodyBg };
@@ -641,20 +643,29 @@
 
     /* ---------------- frames back from the engine ---------------- */
     const SCORCH=Array.from({length:32},(_,k)=>{
-      const c=k/31,d=Math.max(0,c*1.7-.7),mix=(a,b)=>Math.round(a+(b-a)*d);
+      const c=k/31,d=Math.min(1,Math.max(0,c*2.3-.78)),mix=(a,b)=>Math.round(a+(b-a)*d);
       return `rgba(${mix(104,13)},${mix(56,9)},${mix(20,8)},${Math.min(.97,.1+c*1.25).toFixed(2)})`;
     });
     // Torn paper shows its pale inside; a crack catches the light. Kept per captured cell, so it travels with the piece.
     const fray=new Map();
+    const edgePaint=[null,null,null,'rgba(203,148,86,.56)','rgba(206,238,249,.48)',
+      'rgba(15,11,7,.44)','rgba(5,9,12,.48)','rgba(11,15,20,.32)',
+      'rgba(220,231,242,.19)','rgba(241,246,255,.45)'];
     const drawFray=(ctx,i,x,y,size)=>{
       const kind=fray.get(i);if(!kind)return;
       const grain=((i*2654435761)>>>28)/15;
-      ctx.fillStyle=kind===1 ? `rgba(243,237,224,${(.3+.35*grain).toFixed(2)})` : `rgba(226,232,236,${(.16+.3*grain).toFixed(2)})`;
+      if(kind===1){
+        // Short, staggered fibres leave some of the original image visible.
+        ctx.fillStyle='rgba(225,201,161,.62)';
+        ctx.fillRect(x,y+grain*size*.55,size*(.45+.55*grain),size*.45);
+        return;
+      }
+      ctx.fillStyle=edgePaint[kind] || `rgba(226,232,236,${(.16+.3*grain).toFixed(2)})`;
       ctx.fillRect(x,y,size,size);
     };
     let wetCv=null,wetImg=null,wetShown=false;
     function drawTextureFragments(frame){
-      for(let k=0;k<(frame.fray?.length||0);k+=2)if(!fray.has(frame.fray[k]))fray.set(frame.fray[k],frame.fray[k+1]);
+      for(let k=0;k<(frame.fray?.length||0);k+=2)if(!fray.has(frame.fray[k]) || frame.fray[k+1]>=6)fray.set(frame.fray[k],frame.fray[k+1]);
       if(!textureCanvas||!textureMask||!textureAtlas)return;
       const g=textureCanvas.getContext('2d'), mask=textureMask.getContext('2d'), unit=CELL*DPR;
       g.clearRect(0,0,textureCanvas.width,textureCanvas.height);
@@ -695,7 +706,22 @@
           if(cfg.rigid){   // the picture itself browns, then blackens
             g.drawImage(t.canvas,sx,sy,unit,unit,dx,dy,unit,unit);
             drawFray(g,scorch[k],dx,dy,unit);
-            g.fillStyle=SCORCH[scorch[k+1]>>3];g.fillRect(dx,dy,unit,unit);
+            const heat=scorch[k+1];
+            g.fillStyle=SCORCH[heat>>3];g.fillRect(dx,dy,unit,unit);
+            // A curled lip casts a narrow shadow and exposes the underside.
+            if(heat>105 && frame.textureDamage){
+              const mask=frame.textureDamage;
+              const nx=(mask[i+1]===1)-(mask[i-1]===1),ny=(mask[i+W]===1)-(mask[i-W]===1);
+              if(nx || ny){
+                // Neighbouring fibres lift together, then darken at peak heat.
+                const crease=.76+.24*Math.sin((i%W)*.34+Math.floor(i/W)*.18);
+                const lift=unit*crease*Math.min(1.15,(heat-105)/92);
+                g.fillStyle='rgba(10,6,3,.44)';
+                g.fillRect(dx-nx*lift,dy-ny*lift,unit,unit);
+                g.fillStyle=heat>192?'rgba(40,29,21,.88)':'rgba(196,145,86,.48)';
+                g.fillRect(dx+nx*lift,dy+ny*lift,unit,unit);
+              }
+            }
             continue;
           }
           g.globalAlpha=Math.max(0,1-scorch[k+1]/255);
@@ -753,7 +779,17 @@
         active.add(s.id);
         let cached=fragmentCache.get(s.id);
         // A burning piece shifts as it gets lighter: keep the bitmap where its first cell is.
-        const place=c=>g.drawImage(c.canvas,c.x+((s.ox-c.ox)||0)*unit,c.y+((s.oy-c.oy)||0)*unit);
+        const place=c=>{
+          const x=c.x+((s.ox-c.ox)||0)*unit,y=c.y+((s.oy-c.oy)||0)*unit;
+          g.drawImage(c.canvas,x,y);
+          // Only the cut edges flash as the shard turns. Reuse their local coordinates.
+          if(c.facets?.length){
+            const light=Math.pow(Math.abs(Math.cos(s.a*2+s.id*.71)),12);
+            if(light<.04)return;
+            g.fillStyle='rgba(235,250,255,'+(.65*light)+')';
+            for(let k=0;k<c.facets.length;k+=2)g.fillRect(x+c.facets[k],y+c.facets[k+1],unit,.65*unit);
+          }
+        };
         if(cached && s.changes){
           const q=cached.canvas.getContext('2d');q.setTransform(1,0,0,1,-cached.x,-cached.y);
           for(let n=0;n<s.changes.length;n+=4){
@@ -786,7 +822,7 @@
           canvas.width=Math.ceil((r-l+1)*unit);canvas.height=Math.ceil((b-t+1)*unit);
           const x=(l-.5)*unit,y=(t-.5)*unit;
           ctx=canvas.getContext('2d');ctx.translate(-x,-y);
-          cached={canvas,x,y,ox:s.ox,oy:s.oy,revision:s.revision,damage:s.damage};
+          cached={canvas,x,y,facets:s.material==="glass"?[]:null,ox:s.ox,oy:s.oy,revision:s.revision,damage:s.damage};
           fragmentCache.set(s.id,cached);
         }
         // Bent or split pieces have cells between pixels: overlap them slightly instead.
@@ -800,9 +836,10 @@
           if(cfg.rigid)drawUnder(ctx,i,dx,dy,size);
           ctx.drawImage(t.canvas,sx,sy,unit,unit,dx,dy,size,size);
           if(cfg.rigid)drawFray(ctx,i,dx,dy,size);
+          if(cached?.facets && fray.get(i)===4)cached.facets.push(dx-cached.x,dy-cached.y);
           if(s.life[k]){ctx.fillStyle=cfg.rigid ? SCORCH[s.life[k]>>3] : 'rgba(20,10,5,'+Math.min(.95,s.life[k]/255)+')';ctx.fillRect(dx,dy,size,size);}drawn++;
          }
-        if(cached){cached.drawn=drawn;g.drawImage(cached.canvas,cached.x,cached.y);}
+        if(cached){cached.drawn=drawn;place(cached);}
         count+=drawn;g.restore();
       }
       for(const id of fragmentCache.keys())if(!active.has(id))fragmentCache.delete(id);
@@ -810,13 +847,13 @@
       if(frame.wet){
         if(!wetCv||wetCv.width!==W||wetCv.height!==H){wetCv=document.createElement('canvas');wetCv.width=W;wetCv.height=H;wetImg=wetCv.getContext('2d').createImageData(W,H);}
         const d=wetImg.data;d.fill(0);
-        for(const v of frame.wet){const o=(v>>4)*4;d[o]=6;d[o+1]=14;d[o+2]=24;d[o+3]=Math.max(0,Math.min(150,((v&15)-3)*15));}
+        for(const v of frame.wet){const o=(v>>4)*4;d[o]=6;d[o+1]=14;d[o+2]=24;d[o+3]=Math.max(0,((v&15)-1)*4);}
         wetCv.getContext("2d").putImageData(wetImg,0,0);wetShown=frame.wet.length>0;
       }
       if(wetShown){g.save();g.imageSmoothingEnabled=true;g.drawImage(wetCv,0,0,W*unit,H*unit);g.restore();}
       // pieces under water: seen through it, bluer the deeper they are
       const under=frame.underWater;
-      if(under&&under.length){for(let k=0;k<under.length;k+=2){const i=under[k];g.fillStyle=`rgba(18,96,150,${Math.min(.6,.12+under[k+1]*.03).toFixed(2)})`;g.fillRect((i%W)*unit,Math.floor(i/W)*unit,unit,unit);}}
+      if(under&&under.length){for(let k=0;k<under.length;k+=2){const i=under[k];g.fillStyle=`rgba(54,115,135,${Math.min(.31,.045+under[k+1]*.011).toFixed(2)})`;g.fillRect((i%W)*unit,Math.floor(i/W)*unit,unit,unit);}}
       // flames and ash pass in front of the picture
       const flying=frame.flying||[];
       for(let k=0;k<flying.length;k+=2){
@@ -1003,7 +1040,7 @@
       // nothing happening: ask the engine for a frame only now and then
       const idle = AMBIENT && lastFrame && lastFrame.quiet && !flakes.length && !S.snowing && !S.rain && !inputQ.length;
       if (pending && lastFrame) {
-        comp.draw({ style: S.renderStyle || 0, glow: S.glow, flash: cfg.materialAware ? 0 : lastFrame.flash, heatOn: S.heatView, lit: !AMBIENT || document.documentElement.classList.contains('havoc-open') });   // cast light only while Havoc is open
+        comp.draw({ style: S.renderStyle || 0, glow: S.glow, aura: cfg.materialAware ? .55 : 1, flash: cfg.materialAware ? 0 : lastFrame.flash, heatOn: S.heatView, lit: !AMBIENT || document.documentElement.classList.contains('havoc-open') });   // cast light only while Havoc is open
         const sk = lastFrame.shake;
         cv.style.transform = !cfg.materialAware && sk > 0.3 ? `translate(${((R() - 0.5) * sk).toFixed(1)}px,${((R() - 0.5) * sk).toFixed(1)}px)` : '';
         drawTextureFragments(lastFrame);
