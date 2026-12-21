@@ -16,7 +16,8 @@ function ENGINE(env) {
   // Cadence (2026-11-25): holo glitter. Grains that pile like sand; each frame their colour is read from a foil sheet that
   // holospot rendered (msg 'holo'), at a spot that drifts with time and with tilt, so the pile shimmers
   dens[HOLO]=4; let holoSheet = null, holoSize = 0, holoShift = 0;
-  const R = Math.random, rr = (a, b) => a + ((R() * (b - a)) | 0);
+  const headless = !!env.headless;
+  const R = env.random ?? Math.random, rr = (a, b) => a + ((R() * (b - a)) | 0);
   const CARDINAL = [[0,-1],[-1,0],[1,0],[0,1]];
   const N8 = [[-1,-1],[0,-1],[1,-1],[-1,0],[1,0],[-1,1],[0,1],[1,1]];
   const UP5 = [[-1,-1],[0,-1],[1,-1],[-1,0],[1,0]];
@@ -50,6 +51,11 @@ function ENGINE(env) {
   let buriedLayers=new Map(), exposedLayers=new Map();
   function set(x, y, m, l) {
     const i = y * W + x;
+    if (headless) {
+      grid[i] = m; life[i] = l || 0; stamp[i] = tick; fv[i] = 0;
+      wakeAt(i);
+      return;
+    }
     const o = owner[i];
     if (moisture) moisture[i]=0;
     if(textureSource) textureSource[i]=-1;
@@ -68,6 +74,11 @@ function ENGINE(env) {
   function swap(i, j) {
     let t = grid[i]; grid[i] = grid[j]; grid[j] = t;
     t = life[i]; life[i] = life[j]; life[j] = t;
+    if (headless) {
+      stamp[i] = stamp[j] = tick;
+      wakeAt(i); wakeAt(j);
+      return;
+    }
     t = shade[i]; shade[i] = shade[j]; shade[j] = t;
     t = owner[i]; owner[i] = owner[j]; owner[j] = t;
     t = colR[i]; colR[i] = colR[j]; colR[j] = t;
@@ -114,10 +125,12 @@ function ENGINE(env) {
   const MATERIALS = Object.freeze(Object.fromEntries(Object.entries({
     legacy:[1,1,1,4,.3,2.6],paper:[.8,1.4,1.2,1,.08,4],ink:[1.1,1.7,1.4,1,.25,2.6],glass:[2.5,.08,.12,2,.12,1.5],plastic:[.95,.65,.8,4,.25,2.6],metal:[7.8,.025,.08,20,.38,5.5],wood:[.65,.55,.65,5,.22,3.5],panel:[.85,.75,.8,4,.25,2.6],stone:[2.7,.015,.05,20,.18,4.5]
   }).map(([name,[density,burn,char,strength,restitution,fracture]])=>[name,Object.freeze({density,burn,char,strength,restitution,fracture})])));
-  const materialOf=name=>MATERIALS[name]||MATERIALS.legacy;
+  let profiles={};
+  const materialOf=name=>profiles[name]||MATERIALS[name]||MATERIALS.legacy;
   const PAGE_PROPERTIES=Object.fromEntries(Object.entries(MATERIALS).map(([name,m])=>[name,[m.burn,m.char]]));
   let bodySequence=0, simulationSteps=0;
   function heat(j, t, k) {
+    if (headless && t === WOOD) return; // Managed by the fixed-solid fuel model.
     if (t === POWDER) { explode(j % W, (j / W) | 0, 4); return; }
     if (t === PIXEL) { if (rigid && moisture[j] > 30) { moisture[j]--; return; } if (k >= 3 && R() < 0.5) { grid[j] = DRIP; life[j] = rr(90, 220); wakeAt(j); return; } if (R() < 0.01 * k) setI(j, EMBER, rr(30, 90)); else char(j, 5 * k); return; }
     if (t === PLANT) { if (R() < 0.08 * k) setI(j, EMBER, rr(25, 60)); return; }
@@ -129,7 +142,7 @@ function ENGINE(env) {
         const x=j%W,y=(j/W)|0;
         let wet=0; for(const [dx,dy] of N8){const nx=x+dx,ny=y+dy;if(nx>=0&&nx<W&&ny>=0&&ny<H&&grid[ny*W+nx]===WATER)wet++;}
         if(wet && !rigid) moisture[j]=Math.min(255,moisture[j]+wet*12);
-        if(moisture[j]){heatTo(x,y,100,0.04);k*=1/(1+moisture[j]/32);moisture[j]=Math.max(0,moisture[j]-1);if(k<0.5)return;}
+        if(moisture[j]){heatTo(x,y,100,0.04);k*=1/(1+moisture[j]/32+(moisture[j]/80)**2);moisture[j]=Math.max(0,moisture[j]-1);if(k<0.5)return;}
         if(material==='metal'){
           const temp=tAt(x,y);
           for(const [dx,dy] of [[-4,0],[4,0],[0,-4],[0,4]]){const nx=x+dx,ny=y+dy;if(nx>=0&&nx<W&&ny>=0&&ny<H&&els[owner[ny*W+nx]]?.material==='metal')heatTo(nx,ny,temp,.08);}
@@ -847,7 +860,7 @@ function ENGINE(env) {
     for (const i of contact) {
       const rate = UPTAKE[els[owner[i]]?.material];
       if (!rate) continue;
-      moisture[i] = Math.min(255, moisture[i] + rate);
+      moisture[i] = Math.min(255, moisture[i] + Math.ceil(rate * (1 - Math.max(0,moisture[i]-(rate===8?128:0))/320)));
       damp.add(i);
     }
     // Loose crumbs and ash dry independently of the page.
@@ -950,7 +963,8 @@ function ENGINE(env) {
     fireCount = 0;
     if (sinks.length) sinkStep();
     if (gusts.length) gustStep();
-    ecoStep(); fishStep(); frogStep(); if (rigid) { levelPool(); iceStep(); soak(); shed(); } else levelStep();
+    if (!headless) { ecoStep(); fishStep(); frogStep(); }
+    if (rigid) { levelPool(); iceStep(); soak(); shed(); } else levelStep();
     for (let y = H - 1; y >= 0; y--) {
       const rowC = (y >> CS) * CW;
       for (let kc = 0; kc < CW; kc++) {
@@ -1428,6 +1442,7 @@ function ENGINE(env) {
       for (let k = 0; k < 2; k++) {
         const x = bx + ((R() * HB) | 0), y = by + ((R() * HB) | 0); if (x >= W || y >= H) continue;
         const i = y * W + x, m = grid[i];
+        if (headless && m === WOOD) continue;
         if (m === PAGE || m === WOOD) {
           if (R() < (t - 160) / 400) { if (opts.materialAware && m === PAGE) heat(i, PAGE, 1); else { char(i, 1 + (((t - 160) * 0.02) | 0)); pristine[i] = 0; } wakeAt(i); }
           if (t > (m === PAGE ? 330 : 380) && R() < 0.01) { if (m === PAGE && els[owner[i]]?.material && els[owner[i]].material !== 'legacy') heat(i, PAGE, 2); else set(x, y, EMBER, m === PAGE ? rr(40, 110) : rr(140, 250)); }
@@ -1664,7 +1679,7 @@ function ENGINE(env) {
           // A hot or saturated outer fibre weakens the section before it disappears.
           const mat=els[owner[i]]?.material;
           const loss=mat==='paper' ? moisture[i]/255*.70 + life[i]/255*.45 :
-            mat==='wood' ? moisture[i]/255*.12 + life[i]/255*.4 : 0;
+            mat==='wood' ? moisture[i]/255*(profiles.wood?.wetLoss??.22) + life[i]/255*.4 + moisture[i]*life[i]/65025*.12 : 0;
           if(loss)weakness.set(x,Math.max(weakness.get(x)||0,Math.min(.75,loss)));
           sum += x; left = Math.min(left, x); right = Math.max(right, x); top = Math.min(top, y); depth.set(x, (depth.get(x) || 0) + 1);
           if (i + W < N && zone[i + W] === 2) under.add(x);
@@ -3172,6 +3187,92 @@ function ENGINE(env) {
     }
   }
 
+  function initFields() {
+    HW = Math.ceil(W / HB); HH = Math.ceil(H / HB); const HN = HW * HH;
+    T = new Float32Array(HN).fill(-3); T2 = new Float32Array(HN);
+    CW = Math.ceil(W / CSZ); CH = Math.ceil(H / CSZ);
+    awake = new Uint8Array(CW * CH).fill(1); awakeNext = new Uint8Array(CW * CH).fill(1);
+  }
+
+  // Exactly one simulation tick. The page adapter owns frame timing,
+  // presentation, and the legacy cap on catch-up steps.
+  function advanceTick() {
+    opts.singleStep=false;simulationSteps++;
+    if (opts.storm && view.top < H) {
+      for (let n = 0; n < 2; n++) { const x = (R() * W) | 0, i = view.top * W + x; if (grid[i] === E && R() < 0.5) set(x, view.top, WATER); }
+      if (R() < 0.006) strike((R() * W) | 0, Math.min(H - 1, view.top + rr(60, Math.max(61, view.viewH))));
+    }
+    if (opts.rain > 0 && view.top < H) for (let n = 0; n < opts.rain; n++) { const x = (R() * W) | 0, i = view.top * W + x; if (grid[i] === E) set(x, view.top, WATER); }
+    windStep();
+    rigid?.cover();
+    step();
+    heatStep();
+    heatEffects();
+    updateParts();
+    if (headless) return;
+    if (rigid) rigid.solve(); else updateSprites();
+    checkReleases();
+    lightsReact();
+    if (!opts.floor) for (let x = 0, i = (H - 1) * W; x < W; x++, i++) { const m = grid[i]; if (m !== E && m !== SURF && m !== GLASS && m !== WIRE && m !== BULB && m !== PAGE) { grid[i] = E; wakeAt(i); } }   // falls out of the window
+  }
+
+  // Return before palette generation, rendering allocations and the
+  // legacy message listener. Only the public module receives this handle.
+  if (headless) {
+    W = env.width; H = env.height; N = W * H;
+    opts.lights = false;
+    grid = new Uint8Array(N);
+    life = new Uint8Array(N);
+    stamp = new Uint8Array(N);
+    fv = new Uint8Array(N);
+    shade = new Uint8Array(N);
+    pristine = new Uint8Array(N);
+    initFields();
+    return {
+      grid, life, temperature: tAt,
+      get tick() { return simulationSteps; },
+      get heat() { return T; },
+      get activeChunks() { return awake.reduce((sum, flag) => sum + flag, 0); },
+      active: i => awake[((Math.floor(i/W)>>CS)*CW)+((i%W)>>CS)],
+      put: setI,
+      warm: heatTo,
+      save() {
+        // The other heat buffer is overwritten before use. Flood search
+        // visitation stamps and queues are scratch, reset on a fresh world.
+        return {drops:parts.map(p=>({...p,col:[...p.col]})),simulationSteps,tick,swT,wind,gust,gustT,gustTarget,lvMiss,lvSteps,
+          grid:[...grid],life:[...life],stamp:[...stamp],fv:[...fv],
+          awake:[...awake],awakeNext:[...awakeNext],heat:[...T]};
+      },
+      load(s) {
+        if(!Array.isArray(s.drops)||s.drops.length>6000) throw Error('Invalid droplets');
+        parts=s.drops.map(p=>{
+          if(p.kind!==6||p.max!==240||!Number.isInteger(p.life)||p.life>240||p.life< -1000||
+             ![p.x,p.y,p.vx,p.vy].every(n=>Number.isFinite(n)&&Math.abs(n)<1e6))
+            throw Error('Invalid droplet');
+          return {...p,col:[92,150,235]};
+        });
+        for(const [key,array] of Object.entries({grid,life,stamp,fv,awake,awakeNext,heat:T})) {
+          const data=s[key], max=array===T?1e6:array===awake||array===awakeNext?1:255;
+          if(!Array.isArray(data)||data.length!==array.length) throw Error('Invalid '+key);
+          for(const v of data) if(!Number.isFinite(v)||v>max||
+            (array===T?v< -1e6:!Number.isInteger(v)||v<0)) throw Error('Invalid '+key);
+          array.set(data);
+        }
+        for(const k of ['simulationSteps','tick','swT','gustT','lvMiss','lvSteps'])
+          if(!Number.isSafeInteger(s[k])||s[k]<0) throw Error('Invalid '+k);
+        for(const k of ['wind','gust','gustTarget'])
+          if(!Number.isFinite(s[k])||Math.abs(s[k])>10) throw Error('Invalid '+k);
+        if(s.tick!==1+s.simulationSteps%255||s.swT!==s.simulationSteps||
+          s.lvSteps!==s.simulationSteps||s.gustT>420) throw Error('Invalid simulation clocks');
+        ({simulationSteps,tick,swT,wind,gust,gustT,gustTarget,lvMiss,lvSteps}=s);
+      },
+      advance() {
+        events.length = 0;
+        advanceTick();
+      }
+    };
+  }
+
   // ---------- rendering into the shared buffers ----------
   const cl = v => v < 0 ? 0 : v > 255 ? 255 : v | 0;
   const rgba = (r, g, b, a) => (cl(a) << 24) | (cl(b) << 16) | (cl(g) << 8) | cl(r);
@@ -3660,6 +3761,11 @@ function ENGINE(env) {
 
   // ---------- setup, resize remap, save and restore ----------
   function init(msg) {
+    profiles={};
+    for(const name of ['wood','stone','metal']) {
+      profiles[name]={...MATERIALS[name],...msg.profiles?.[name]};
+      PAGE_PROPERTIES[name]=[profiles[name].burn,profiles[name].char];
+    }
     bodySequence=0;simulationSteps=0;hissAfter=0;
     const old = msg.remap && grid ? { W, H, grid, life, shade, colR, colG, colB, pristine, owner } : null;
     opts.materialAware = !!msg.materialAware; gen = msg.gen; W = msg.W; H = msg.H; N = W * H;
@@ -3677,14 +3783,12 @@ function ENGINE(env) {
     for (let i = 0; i < N; i++) { const o = owner[i]; if (o && els[o]) els[o].cells.push(i); }
     for (let id = 1; id < els.length; id++) {const e=els[id];e.total=e.cells.length;e.supportY=e.cells.reduce((y,c)=>Math.max(y,(c/W)|0),-1);}
     boxGone = new Uint8Array(els.length + 1);
-    HW = Math.ceil(W / HB); HH = Math.ceil(H / HB); const HN = HW * HH;
-    T = new Float32Array(HN).fill(-3); T2 = new Float32Array(HN);
+    initFields();
+    const HN = HW * HH;
     spR = new Float32Array(HN); spG = new Float32Array(HN); spB = new Float32Array(HN);
     emR = new Float32Array(HN); emG = new Float32Array(HN); emB = new Float32Array(HN); opq = new Float32Array(HN); trn = new Float32Array(HN);
     inR = new Float32Array(HN); inG = new Float32Array(HN); inB = new Float32Array(HN);
     outR = new Float32Array(HN); outG = new Float32Array(HN); outB = new Float32Array(HN);
-    CW = Math.ceil(W / CSZ); CH = Math.ceil(H / CSZ);
-    awake = new Uint8Array(CW * CH).fill(1); awakeNext = new Uint8Array(CW * CH).fill(1);
     depthA = new Int16Array(W); liqA = new Int16Array(W); depthB = new Int16Array(CH * W); liqB = new Int16Array(CH * W); rendered = new Uint8Array(CW * CH);
     mark = new Uint8Array(N); hole = new Uint8Array(N);
     parts = []; sprites = []; loose = []; shield = null; damp.clear(); wetCells = []; wetFresh = true; flash = 0; shake = 0;
@@ -3771,16 +3875,7 @@ function ENGINE(env) {
     view = msg.view; events = [];
     if (msg.input) for (const ev of msg.input) handleInput(ev);
     let t0 = performance.now();
-    for (let stepsDue = opts.paused ? (opts.singleStep ? 1 : 0) : Math.max(1, Math.min(2, msg.steps | 0 || 1)); stepsDue > 0; stepsDue--) {
-      opts.singleStep=false;simulationSteps++;
-      if (opts.storm && view.top < H) {
-        for (let n = 0; n < 2; n++) { const x = (R() * W) | 0, i = view.top * W + x; if (grid[i] === E && R() < 0.5) set(x, view.top, WATER); }
-        if (R() < 0.006) strike((R() * W) | 0, Math.min(H - 1, view.top + rr(60, Math.max(61, view.viewH))));
-      }
-      if (opts.rain > 0 && view.top < H) for (let n = 0; n < opts.rain; n++) { const x = (R() * W) | 0, i = view.top * W + x; if (grid[i] === E) set(x, view.top, WATER); }
-      windStep(); rigid?.cover(); step(); heatStep(); heatEffects(); updateParts(); if(rigid)rigid.solve();else updateSprites(); checkReleases(); lightsReact();
-      if (!opts.floor) for (let x = 0, i = (H - 1) * W; x < W; x++, i++) { const m = grid[i]; if (m !== E && m !== SURF && m !== GLASS && m !== WIRE && m !== BULB && m !== PAGE) { grid[i] = E; wakeAt(i); } }   // falls out of the window
-    }
+    for (let stepsDue = opts.paused ? (opts.singleStep ? 1 : 0) : Math.max(1, Math.min(2, msg.steps | 0 || 1)); stepsDue > 0; stepsDue--) advanceTick();
     const t1 = performance.now();
     fc++;
     updateBulbs(); render();
@@ -3874,7 +3969,13 @@ function ENGINE(env) {
   });
 }
 
-if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) {
+// One source supports the original classic script/worker and native
+// modules. Module workers must never install the page message handler.
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = ENGINE;
+} else if (typeof this === 'undefined') {
+  globalThis[Symbol.for('havoc.elements.factory.v1')] = ENGINE;
+} else if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) {
   ENGINE({ post: (m, t) => self.postMessage(m, t || []), on: fn => { self.onmessage = e => fn(e.data); } });
 } else if (typeof window !== 'undefined') {
   window.ElementsENGINE = ENGINE;
