@@ -9,10 +9,17 @@ function ENGINE(env) {
         KELP=26,
         PAD=27, HOLO=28;    // Cadence (2026-11-20): a lily pad, floating on the surface of a deep pool   // Cadence (2026-11-19): weed that grows up from the floor of a deep pool   // Cadence (2026-11-19): a picture's own pixels, as grains that pour (PIXEL) and, melted, a coloured liquid (DRIP)
   const FIREWORK=30, LIGHTNING=31;
-  const fluid = new Uint8Array(32), gas = new Uint8Array(32), dens = new Uint8Array(32);
+  // the construction yard (2026-12-22): wet earth, loose stones, dry earth
+  const MUD=32, GRAVEL=33, DIRT=34;
+  const fluid = new Uint8Array(40), gas = new Uint8Array(40), dens = new Uint8Array(40);
   fluid[WATER]=fluid[OIL]=fluid[LAVA]=fluid[ACID]=1; gas[STEAM]=gas[FIRE]=gas[SMOKE]=gas[FUME]=1;
   dens[OIL]=1; dens[WATER]=2; dens[ACID]=2; dens[LAVA]=3; dens[SAND]=4; dens[ASH]=4; dens[POWDER]=4; dens[SNOW]=1;
   fluid[DRIP]=1; dens[PIXEL]=4; dens[DRIP]=3;
+  dens[MUD]=4; dens[GRAVEL]=6; dens[DIRT]=4;
+  // soft: a falling body sinks into it and pushes it aside instead of landing on top (snow, and now mud: that's a rut)
+  const soft = new Uint8Array(40); soft[SNOW]=soft[MUD]=1;
+  // drawn by the page as smooth shapes in Havoc (the cells still do the physics)
+  const SMOOTH = new Uint8Array(40); SMOOTH[SNOW]=SMOOTH[WATER]=SMOOTH[SAND]=SMOOTH[DIRT]=SMOOTH[GRAVEL]=SMOOTH[MUD]=1;
   // Cadence (2026-11-25): holo glitter. Grains that pile like sand; each frame their colour is read from a foil sheet that
   // holospot rendered (msg 'holo'), at a spot that drifts with time and with tilt, so the pile shimmers
   dens[HOLO]=4; let holoSheet = null, holoSize = 0, holoShift = 0;
@@ -26,6 +33,10 @@ function ENGINE(env) {
 
   let W = 0, H = 0, N = 0, gen = 0;
   let grid, life, shade, stamp, owner, colR, colG, colB, pristine, layer, boxOf, initGrid;
+  const bucket = [];   // what the digger is carrying: material, life, material, life…
+  let back = null;   // the backdrop's colour per cell (big page containers included)
+  // when the page hides a fallen letter's own text (a CSS highlight), its empty cells are drawn see-through, not covered
+  let hideGone = false, origOwner = null, glyphEl = null;
   let els = [null], boxCol = [], boxGone = new Uint8Array(0), bodyBg = [12, 17, 28];
   const HB = 4; let HW = 0, HH = 0, T, T2;
   let spR, spG, spB, emR, emG, emB, opq, trn, inR, inG, inB, outR, outG, outB;
@@ -49,6 +60,16 @@ function ENGINE(env) {
   let moisture = null;
   let textureSource = null;
   let buriedLayers=new Map(), exposedLayers=new Map();
+  // panels that are back walls (see the engine's capture): their open background is air, drawn as the panel
+  let wallBox = new Uint8Array(1);
+  const onWall = i => layer[i] === 1 && wallBox[boxOf[i]] && !hole[i] && !boxGone[boxOf[i]];
+  // the wall a box sits in, if any: when the box goes, its cells show that wall again instead of a hole
+  let inWall = new Uint16Array(1);
+  // a cell knocked out of a box: show the wall behind if the box sits in one, otherwise a hole
+  // (a wall's own open background has nothing to knock out: only its rim makes a hole)
+  const knock = i => { if (layer[i] === 1 && wallBox[boxOf[i]]) { if (rimCell[i]) hole[i] = 1; } else if (layer[i] === 1) vacate(i); else if (!(layer[i] === 2 && wallBox[boxOf[i]] && !boxGone[boxOf[i]])) hole[i] = 1; };   // a letter shot off a wall leaves the wall, not a hole
+  let rimCell = new Uint8Array(1);
+  const vacate = i => { const w = inWall[boxOf[i]]; if (w && !boxGone[w]) { boxOf[i] = w; layer[i] = 1; } else hole[i] = 1; };
   function set(x, y, m, l) {
     const i = y * W + x;
     if (headless) {
@@ -59,7 +80,7 @@ function ENGINE(env) {
     const o = owner[i];
     if (moisture) moisture[i]=0;
     if(textureSource) textureSource[i]=-1;
-    if(opts.materialAware && layer[i]===1 && grid[i]===PAGE && m!==PAGE) hole[i]=1;
+    if(opts.materialAware && layer[i]===1 && grid[i]===PAGE && m!==PAGE) { if (wallBox[boxOf[i]]) hole[i]=1; else vacate(i); }
     if (o) { const e = els[o]; if (e) e.lost++; owner[i] = 0; }
     grid[i] = m; life[i] = l || 0; shade[i] = (R() * 256) | 0; stamp[i] = tick; pristine[i] = 0;
     if(opts.materialAware && m===E && o && buriedLayers.has(i)){
@@ -108,6 +129,7 @@ function ENGINE(env) {
     if (rigid && before<110 && life[j]>=110 && grid[j]===PAGE) {
       const e=els[owner[j]];
       if(e?.material==='paper' && e.lost)e.checked=-1;
+      // burnt through, it crumbles from its open edges instead of hanging on as a speckled black cloud
     }
   };
   // temperature read smoothly between the 4×4 heat squares
@@ -182,7 +204,7 @@ function ENGINE(env) {
     }
     for (let i = 0; i < N; i++) fuel[i] = 0.12 + 2.2 * fuel[i] * fuel[i] * fuel[i] * 2;
   }
-  const grain = i => { const burnt = life[i]; setI(i, PIXEL, Math.min(210, burnt)); hole[i] = 1; };
+  const grain = i => { const burnt = life[i]; setI(i, PIXEL, Math.min(210, burnt)); knock(i); };
   // ---------- tearing and cracking ----------
   // Paper rips along wandering, ragged lines. Cards, glass and stone crack in kinked lines from the point of impact,
   // and the sectors between the cracks break out. Wood splinters along its grain. Metal only dents.
@@ -200,17 +222,44 @@ function ENGINE(env) {
   }
   // After a hit the torn edge keeps letting go of a pixel here and there for a couple of seconds.
   let loose = [];
+  // Char left in the air (2026-12-22, user: burnt bits of a header hung on as a speckled black cloud after the rest had
+  // gone): after a while it crumbles from its open edges, where it meets clean air, and drifts down as ash. Char that
+  // still touches the page or a standing bit of panel stays, so a burn in a panel keeps its charred rim.
+  let crumbs = [];
+  function crumbleChar() {
+    if (!crumbs.length) return;
+    const keep = [];
+    for (const i of crumbs) {
+      if (!burntAt[i]) continue;
+      if (grid[i] !== E) { keep.push(i); continue; }   // smoke drifting over it, or a flake landed on it: later
+      if (((simulationSteps - burntAt[i]) & 0xffff) < 600) { keep.push(i); continue; }
+      const x = i % W, y = i / W | 0; let open = 0, held = false;
+      // flecks of panel left standing among the char (the burn takes most of a patch, not all of it) go with it: a bit of
+      // wall mostly surrounded by burnt or open cells is not holding anything up
+      for (const j of [i - 1, i + 1, i - W, i + W]) if (j > W && j < N - W && onWall(j) && grid[j] === E) {
+        let c = 0; for (const n of N8) { const k = j + n[1] * W + n[0]; if (hole[k] || layer[k] === 0) c++; }
+        if (c >= 5 && R() < 0.05) { hole[j] = 1; wakeAt(j); }
+      }
+      for (const j of [i - 1, i + 1, i - W, i + W]) { if (j < 0 || j >= N) continue; if (grid[j] === PAGE || onWall(j)) held = true; else if (grid[j] === E && !burntAt[j]) open++; }
+      if (!held && open && R() < 0.02 + open * 0.015) {
+        burntAt[i] = 0; wakeAt(i);
+        if (R() < 0.25) spark(x + 0.5, y + 0.5, (R() - 0.5) * 0.3, R() * 0.2, R() < 0.5 ? [74, 70, 68] : [38, 35, 34], rr(60, 140), 7);
+      } else keep.push(i);
+    }
+    crumbs = keep;
+  }
   function shed() {
     if (!loose.length) return;
     const keep = [];
     for (const [i, until] of loose) {
       if (simulationSteps > until || grid[i] !== PAGE) continue;
       const x = i % W, y = i / W | 0;
-      const open = grid[i - 1] === E || grid[i + 1] === E || grid[i - W] === E || grid[i + W] === E;
-      if (open && R() < 0.012) {
+      const nOpen = (grid[i - 1] === E) + (grid[i + 1] === E) + (grid[i - W] === E) + (grid[i + W] === E), open = nOpen > 0;
+      // a crumb with little left around it goes much sooner than an edge of a sheet
+      if (open && R() < (nOpen >= 3 ? 0.08 : life[i] >= 110 ? 0.03 : 0.012)) {
         fling(x + 0.5, y + 0.5, colR[i], colG[i], colB[i], x, y - 1, 0.2);
-        setI(i, PIXEL); setI(i, E); hole[i] = 1;
-        for (const j of [i - 1, i + 1, i + W, i - W]) if (grid[j] === PAGE && R() < 0.35) keep.push([j, until]);
+        setI(i, PIXEL); setI(i, E); knock(i);
+        for (const j of [i - 1, i + 1, i + W, i - W]) if (grid[j] === PAGE && (R() < 0.35 || life[j] >= 110)) keep.push([j, until]);
       } else keep.push([i, until]);
     }
     loose = keep.length > 6000 ? keep.slice(-6000) : keep;
@@ -237,13 +286,13 @@ function ENGINE(env) {
     x = Math.round(x); y = Math.round(y);
     if (x < 0 || x >= W || y < 0 || y >= H) return;
     const i = y * W + x;
-    if (grid[i] !== PAGE || els[owner[i]]?.material === 'metal') { if (grid[i] === E && layer[i] === 2) hole[i] = 1; return; }
+    if (grid[i] !== PAGE || els[owner[i]]?.material === 'metal') { if (grid[i] === E && layer[i] === 2) knock(i); return; }
     const mat=els[owner[i]]?.material, soft=SOFT[mat];
     // every cell that comes out falls as its own colour: near the hit it flies, further off it lets go a moment later
     const far = Math.hypot(x - lastShot.x, y - lastShot.y);
     if (R() < crumbs * Math.max(0.2, 1 - far / 40)) fling(x, y, colR[i], colG[i], colB[i], lastShot.x, lastShot.y, 1.6 * lastShot.energy);
     else fling(x + 0.5, y + 0.5, colR[i], colG[i], colB[i], lastShot.x, lastShot.y, 0.3, 1 + (R() * (4 + far * 0.9)) | 0);
-    setI(i, PIXEL); setI(i, E); hole[i] = 1;   // through PIXEL: what lies under a picture goes with it
+    setI(i, PIXEL); setI(i, E); knock(i);   // through PIXEL: what lies under a picture goes with it
     for (const [dx, dy] of N8) {
       const j = i + dx + dy * W;
       if (x+dx<0 || x+dx>=W || grid[j]!==PAGE) continue;
@@ -348,7 +397,7 @@ function ENGINE(env) {
         const sc = d > lip - 1.6 ? 0.82 : 1;   // the lip is a little scorched
         if (d < lip * 0.5) fling(cx + 0.5, cy + 0.5, colR[i] * sc, colG[i] * sc, colB[i] * sc, x, y, 1.4);
         else fling(cx + 0.5, cy + 0.5, colR[i] * sc, colG[i] * sc, colB[i] * sc, x, y, 0.3, 1 + (R() * (3 + d * 1.5)) | 0);
-        setI(i, PIXEL); setI(i, E); hole[i] = 1; pristine[i] = 0;
+        setI(i, PIXEL); setI(i, E); knock(i); pristine[i] = 0;
       } else if (d <= lip + 1.1 && burnable && rim[q]>1.02) {
         setI(i, EMBER, 24); edge[i] = 1; pristine[i] = 0; wakeAt(i);
       } else if (d <= lip + 1.4 && ((i*31+x*7)%11)<7) {
@@ -416,6 +465,7 @@ function ENGINE(env) {
     else if (life[i] <= 1) {
       if (R() < 0.16) setI(i, PIXEL, rr(120, 215)); else setI(i, E);
       edge[i] = 0; hole[i] = 1; burntAt[i] = (simulationSteps & 0xffff) || 1;   // what's left is char, not a hole
+      if (rigid && crumbs.length < 30000) crumbs.push(i);
       // where a letter or a crumb has already left, the paper behind it has gone too
       for (const j of [i - 1, i + 1, i - W, i + W, i - 2, i + 2, i - 2 * W, i + 2 * W]) if (j >= 0 && j < N && grid[j] !== PAGE) hole[j] = 1;
       if (R() < 0.3) spark(x, y, (R() - 0.5) * 0.4, -0.2 - R() * 0.5, R() < 0.5 ? [74, 70, 68] : [38, 35, 34], rr(50, 130), 7);
@@ -521,8 +571,11 @@ function ENGINE(env) {
       if (sx >= 0 && sx < W && grid[y * W + sx] !== E && fall(i, m, sx, y - 1)) return;
     }
     const d = leanDir();
-    if (fall(i, m, x + d, y + 1)) return;
-    if (fall(i, m, x - d, y + 1)) return;
+    // in Havoc, liquid can't squeeze diagonally between two solid cells: it leaked out of a panel through the stair-step
+    // of its rounded corner, so a card never filled
+    const diag = dd => { const sx = x + dd; if (sx < 0 || sx >= W) return false; if (opts.materialAware) { const t = grid[i + dd]; if (t !== E && !fluid[t] && !gas[t]) return false; } return fall(i, m, sx, y + 1); };
+    if (diag(d)) return;
+    if (diag(-d)) return;
     // Prefer an open downhill route; a blocked random direction must not strand liquid.
     let dir = d;
     // Under tilt, do not undo the gravity bias by flowing uphill when blocked.
@@ -577,8 +630,8 @@ function ENGINE(env) {
   }
 
   // ---------- one simulation step ----------
-  const KEEP = new Uint8Array(32);
-  KEEP[FIRE] = KEEP[EMBER] = KEEP[STEAM] = KEEP[SMOKE] = KEEP[FUME] = KEEP[BOLT] = KEEP[LAVA] = KEEP[BULB] = KEEP[PLANT] = KEEP[ACID] = 1;
+  const KEEP = new Uint8Array(40);
+  KEEP[FIRE] = KEEP[EMBER] = KEEP[STEAM] = KEEP[SMOKE] = KEEP[FUME] = KEEP[BOLT] = KEEP[LAVA] = KEEP[BULB] = KEEP[PLANT] = KEEP[ACID] = KEEP[MUD] = 1;
   // Cadence (2026-11-19, user: "black holes should suck up fire and stuff just everything"): Havoc's black holes pull
   // every loose cell (fire, smoke, sand, water, ash, a picture's pixels, burnt page) and every flying spark round and
   // into the middle, where it's gone. Untouched page and the hidden ledges stay.
@@ -598,15 +651,18 @@ function ENGINE(env) {
     let top = y, bot = y;
     while (top > 0 && grid[(top - 1) * W + x] === WATER && y - top < 60) top--;
     while (bot + 1 < H && grid[(bot + 1) * W + x] === WATER && bot - y < 60) bot++;
-    if (bot - top + 1 < 14 || bot + 1 >= H) return null;
+    if (bot - top + 1 < 9 || bot + 1 >= H) return null;   // was 14: most pools never got deep enough to come alive
     const f = grid[(bot + 1) * W + x]; if (f === E || f === FIRE || f === LAVA || f === ACID) return null;
     return { top, bot };
   }
   function ecoStep() {
-    if (rigid?.sealed || ++ecoT % 45) return;
+    if (rigid?.sealed || ++ecoT % (opts.smooth ? 30 : 45)) return;   // Havoc pages: every 30 steps, so a new pool comes alive sooner (the lab keeps 45)   // was every 45 steps: a new pool took too long to come alive
     // weed grows a cell at a time while there's water above its tip; the coppery kind is short and bushy
     for (const k of kelp) {
       if (grid[k.y * W + k.x] !== KELP) { k.dead = true; continue; }
+      // drained, weed can't stand: the top flops over and drops away a cell at a time, instead of standing in the air
+      if (k.h > 0) { const tx = k.x2 ?? k.x, ty = k.y - k.h, tj = ty * W + tx;
+        if (grid[tj] === KELP && !isW(tx - 1, ty) && !isW(tx + 1, ty) && !isW(tx, ty - 1)) { setI(tj, E); k.h--; k.x2 = k.x; if (R() < 0.6) spark(tx + 0.5, ty + 0.5, (R() - 0.5) * 0.6, 0.1, k.kind ? [170, 100, 60] : [60, 140, 70], rr(30, 60), 7); continue; } }
       if (k.h >= k.max || R() > 0.5) continue;
       const ty = k.y - k.h - 1; if (ty < 0) continue;
       const side = k.kind ? 0.55 : 0.25, tx = (k.x2 ?? k.x) + (R() < side ? (R() < 0.5 ? -1 : 1) : 0), j = ty * W + tx;
@@ -628,8 +684,10 @@ function ENGINE(env) {
         // a lily pad on the surface above, if there's open water there and not too many already
         const sy = pool.top; let pads = 0;
         for (let xx = Math.max(0, x - 30); xx < Math.min(W, x + 30); xx++) if (grid[sy * W + xx] === PAD) pads++;
-        if (pads < 14 && at(x, sy - 1) === E) {
-          const w = 3 + ((R() * 3) | 0), flower = R() < 0.35;
+        // just a few pads, spaced apart (user: not a chain of them along the surface like a floating vine)
+        let close = false; for (let xx = Math.max(0, x - 10); xx < Math.min(W, x + 10); xx++) if (grid[sy * W + xx] === PAD) { close = true; break; }
+        if (pads < 8 && !close && at(x, sy - 1) === E) {
+          const w = 3 + ((R() * 2) | 0), flower = R() < 0.3;
           for (let k = 0; k < w; k++) { const xx = x + k - (w >> 1); if (isW(xx, sy) && at(xx, sy - 1) === E) { const j = sy * W + xx; setI(j, PAD); shade[j] = (flower && k === (w >> 1)) ? 255 : (R() * 64) | 0; } }
         }
       } else if (near && fish.length < 30 && fish.filter(f => Math.abs(f.x - x) < 50 && Math.abs(f.y - y) < 30).length < 4 && r < 0.9) {
@@ -733,6 +791,13 @@ function ENGINE(env) {
     }
     frogs = out;
   }
+  // what a black hole swallows colours its glow: the page draws the disc from the last few things it ate
+  const DIET = { [WATER]: [70, 150, 230], [SNOW]: [235, 242, 255], [SAND]: [214, 182, 112], [FIRE]: [255, 140, 40], [EMBER]: [255, 110, 30], [LAVA]: [255, 90, 20], [ACID]: [140, 255, 70], [OIL]: [90, 70, 40], [STEAM]: [200, 210, 220], [SMOKE]: [90, 90, 95], [ASH]: [110, 105, 100], [PLANT]: [60, 160, 70], [ICE]: [170, 215, 240], [DIRT]: [130, 96, 62], [MUD]: [80, 58, 38], [GRAVEL]: [128, 124, 118], [FUME]: [150, 235, 90] };
+  function eat(h, i) {
+    const g = grid[i], c = g === PAGE || g === PIXEL || g === DRIP ? [colR[i] | 0, colG[i] | 0, colB[i] | 0] : DIET[g] || [190, 180, 255];
+    if (!h.diet) h.diet = []; if ((h.ate & 3) === 0) { h.diet.push(c); if (h.diet.length > 24) h.diet.shift(); }
+    setI(i, E); h.ate++;
+  }
   function sinkStep() {
     for (const h of sinks) {
       h.t++; h.r = Math.min(h.max, h.r + h.grow);
@@ -742,14 +807,14 @@ function ENGINE(env) {
         const i = y * W + x, g = grid[i];
         if (g === E || g === SURF || g === WIRE || g === BULB || stamp[i] === tick || (g === PAGE && pristine[i])) continue;
         const d = Math.sqrt(d2);
-        if (d < 2.5) { setI(i, E); h.ate++; continue; }
+        if (d < 2.5) { eat(h, i); continue; }
         if (R() > 0.3 + 8 / d) continue;   // the pull gets stronger nearer the middle
         const sp = d < 12 ? 1 : d < 40 ? 2 : 3, ux = dx / d, uy = dy / d;
         const tx = Math.round(x + (ux - uy * 0.85) * sp), ty = Math.round(y + (uy + ux * 0.85) * sp);
         if (tx < 0 || tx >= W || ty < 0 || ty >= H) continue;
         const j = ty * W + tx;
         if (grid[j] === E) swap(i, j);
-        else if (R() < 0.08) { setI(i, E); h.ate++; }   // packed in tight: some just vanish on the way
+        else if (R() < 0.08) eat(h, i);   // packed in tight: some just vanish on the way
       }
       for (const p of parts) {
         const dx = h.x - p.x, dy = h.y - p.y, d = Math.hypot(dx, dy) || 1; if (d > h.r) continue;
@@ -912,7 +977,7 @@ function ENGINE(env) {
           if (j < 0 || j >= N) continue;
           const t = grid[j];
           if (t === ICE) { if (!iceSeen[j]) { iceSeen[j] = 1; lump.push(j); } }
-          else if (t !== E && !gas[t] && (j === i + W || !(fluid[t] || t === SNOW))) held = true;
+          else if (t !== E && !gas[t] && (j === i + W || !(fluid[t] || soft[t]))) held = true;
         }
       }
       if (!held) lumps.push(lump);
@@ -932,7 +997,7 @@ function ENGINE(env) {
   // Cadence (2026-11-20): Havoc's fan. A cone of air from (x, y) along (dx, dy): loose matter in it (fire, smoke, snow,
   // sand, water, ash, pixels, burnt page) is pushed a cell along, more often near the fan; flying sparks speed up.
   let gusts = [];
-  const STILL = new Uint8Array(32);
+  const STILL = new Uint8Array(40);
   function gustStep() {
     STILL[E] = STILL[SURF] = STILL[WIRE] = STILL[BULB] = STILL[STONE] = STILL[WOOD] = STILL[GLASS] = STILL[KELP] = STILL[PLANT] = 1;
     for (const g of gusts) {
@@ -964,7 +1029,7 @@ function ENGINE(env) {
     if (sinks.length) sinkStep();
     if (gusts.length) gustStep();
     if (!headless) { ecoStep(); fishStep(); frogStep(); }
-    if (rigid) { levelPool(); iceStep(); soak(); shed(); } else levelStep();
+    if (rigid) { levelPool(); iceStep(); soak(); shed(); crumbleChar(); } else levelStep();
     for (let y = H - 1; y >= 0; y--) {
       const rowC = (y >> CS) * CW;
       for (let kc = 0; kc < CW; kc++) {
@@ -988,7 +1053,53 @@ function ENGINE(env) {
               powder(i, x, y, m); break;
             }
             case ASH: powder(i, x, y, m); break;
+            case DIRT: {
+              // dry earth: piles like sand, and soaks up water it touches into mud
+              const j = randN(x, y);
+              if (j >= 0 && grid[j] === WATER && R() < 0.25) { if (R() < 0.7) setI(j, E); set(x, y, MUD, 255); break; }
+              // damp from wet mud next to it: rain soaks in a few cells, not just the top crust
+              if (j >= 0 && grid[j] === MUD && life[j] > 200 && R() < 0.02) { set(x, y, MUD, life[j] - 70); break; }
+              powder(i, x, y, m); break;
+            }
+            case GRAVEL: {
+              // loose stones: heavy, sink through water, and pile steeper than sand because they lock together
+              if (fall(i, m, x, y + 1)) break;
+              if (R() < 0.45) break;
+              const d = leanDir(); if (fall(i, m, x + d, y + 1)) break; fall(i, m, x - d, y + 1); break;
+            }
+            case MUD: {
+              // wet earth: life is how wet it is. Water keeps it wet, warmth and time dry it back to earth.
+              const j = randN(x, y), t = j >= 0 ? grid[j] : E;
+              if (t === WATER) {
+                life[i] = 255;
+                // it drinks the water and passes it down: the dirt under a wet patch turns to mud too, so rain soaks in
+                if (R() < 0.06) { setI(j, E); for (let k = 1; k <= 4 && y + k < H; k++) { const jj = i + k * W, tt = grid[jj]; if (tt === DIRT) { setI(jj, MUD, 230); break; } if (tt !== MUD) break; } }
+              }
+              else if (t === FIRE || t === LAVA || t === EMBER) { life[i] = life[i] > 12 ? life[i] - 12 : 0; }
+              else if (R() < 0.06) { const warm = tAt(x, y); life[i] = life[i] > 0 ? life[i] - (warm > 40 ? 3 : 1) : 0; }
+              if (life[i] === 0) { set(x, y, DIRT, 0); break; }
+              // thick: it falls, slumps slowly, and only creeps sideways while it's really wet
+              if (R() < 0.35) break;
+              if (fall(i, m, x, y + 1)) break;
+              const d = leanDir();
+              if (R() < 0.3 && fall(i, m, x + d, y + 1)) break;
+              if (life[i] > 170 && R() < 0.05 && y + 1 < H && grid[i + W] !== E) fall(i, m, x + d, y);
+              break;
+            }
             case WATER: {
+              // over a burnt-through patch of a wall, water seeps out the back of the page
+              if (opts.materialAware && burntAt[i] && layer[i] === 1 && wallBox[boxOf[i]] && R() < 0.08) { set(x, y, E); break; }   // was .015: a burnt hole held water like a tray
+              // water soaks into dry earth it touches (from this side too: a settled heap of dirt is asleep)
+              { const j = randN(x, y); if (j >= 0 && grid[j] === DIRT && R() < 0.2) { setI(j, MUD, 255); if (R() < 0.7) { set(x, y, E); break; } } }
+              // Rain on snow (2026-12-22, user: melt it): water soaks down into a drift and melts what it touches, and the
+              // meltwater runs off. Before, rain sat on top of the snow like a blue blanket and mixed into confetti.
+              // Each drop carries a little warmth (life counts what it has used): it melts at most three cells, and meltwater
+              // is born cold, or one shower turned a whole drift to water in seconds.
+              if (opts.materialAware && y + 1 < H && life[i] < 3) {
+                const b = i + W;
+                if (grid[b] === SNOW) { if (R() < 0.3) { setI(b, WATER, 3); life[i]++; wakeAt(b); } else if (R() < 0.4) { swap(i, b); break; } }
+                else { const j = randN(x, y); if (j >= 0 && grid[j] === SNOW && R() < 0.1) { setI(j, WATER, 3); life[i]++; wakeAt(j); } }
+              }
               const t = tAt(x, y);
               // A lot of water beats a fire: in the playground each cell soaks up heat as it falls, so a stream
               // cools the air ahead of it and lands, instead of boiling away at the first touch.
@@ -1033,11 +1144,36 @@ function ENGINE(env) {
                 const t = grid[j];
                 if ((t === FIRE || t === EMBER || t === LAVA) && R() < 0.3) { set(x, y, WATER); break; }
                 if (t === STEAM && R() < 0.1) { set(x, y, WATER); break; }
-                if (t === WATER && R() < 0.004) { set(x, y, WATER); break; }
+                // snow sitting in water goes slushy and melts (slowly), so a drift in a puddle doesn't float about as confetti
+                if (t === WATER && R() < (opts.materialAware ? 0.05 : 0.004)) { set(x, y, WATER, 3); break; }
               }
               { const t = tAt(x, y); if (t > 2 && R() < (t - 2) * 0.0004) { set(x, y, WATER); break; } }
-              if (y > 2 && grid[i - W] === SNOW && grid[i - 2 * W] === SNOW && grid[i - 3 * W] === SNOW && R() < (opts.materialAware&&tAt(x,y)<0?0.001:0.00025)) { set(x, y, ICE); break; }
-              if (R() < 0.45) break;
+              if (!opts.materialAware && y > 2 && grid[i - W] === SNOW && grid[i - 2 * W] === SNOW && grid[i - 3 * W] === SNOW && R() < 0.00025) { set(x, y, ICE); break; }   // Havoc draws snow as smooth drifts: ice specks inside them looked like stubble
+              // a pillar with open air three cells down beside it always slides, whatever the dice say: a tall column of
+              // snow used to stand forever, because a pile that isn't moving goes to sleep before a rare slump comes up
+              { let slid = false; for (const dd of [1, -1]) { const nx = x + dd; if (nx >= 0 && nx < W && y + 4 < H && grid[i + dd] === E && grid[i + W + dd] === E && grid[i + 2 * W + dd] === E && grid[i + 3 * W + dd] === E && grid[i + W] !== E && fall(i, m, nx, y + 1)) { slid = true; break; } } if (slid) break; }
+              // A face of poured snow tumbles: a cell on a slope with open air beside and below it rolls down the slope
+              // instead of creeping one diagonal step. Creeping, a tall heap took minutes to settle and looked like a tower;
+              // the chunk stays awake while it can still roll, since a quiet step would put a steep face to sleep.
+              if (opts.materialAware && y >= 3 && y + 1 < H && grid[i + W] !== E) {
+                const sd = x > 0 && grid[i - 1] === E && grid[i + W - 1] === E ? (x + 1 < W && grid[i + 1] === E && grid[i + W + 1] === E && R() < 0.5 ? 1 : -1)
+                  : x + 1 < W && grid[i + 1] === E && grid[i + W + 1] === E ? 1 : 0;
+                // only on a slope that goes on up: the pile stands at least three cells higher two cells in. A thin cap on a ledge
+                // keeps its sticky edge
+                const ix = x - 2 * sd;
+                if (sd && ix >= 0 && ix < W && grid[i - 3 * W - 2 * sd] === SNOW) {
+                  awakeNext[ci] = 1; if (cx > 0) awakeNext[ci - 1] = 1; if (cx < CW - 1) awakeNext[ci + 1] = 1; if (ci >= CW) awakeNext[ci - CW] = 1;
+                  if (R() < 0.8) { let px = x, py = y, at = i;
+                    for (let k = 0; k < 16 && py + 1 < H; k++) {
+                      const dn = at + W, dg = at + W + sd;
+                      if (grid[dn] === E) { swap(at, dn); at = dn; py++; }
+                      else if (px + sd >= 0 && px + sd < W && grid[dg] === E && grid[at + sd] === E) { swap(at, dg); at = dg; py++; px += sd; }
+                      else break;
+                    }
+                    break; }
+                }
+              }
+              if (R() < (opts.materialAware ? 0.2 : 0.45)) break;
               if (life[i] === 1 && y + 1 < H && (grid[i + W] === WIRE || grid[i + W] === BULB) && R() < (opts.snowEverywhere ? 0.85 : 0.35)) {
                 let moved = false;
                 for (let k = 2; k < 14 && y + k < H; k++) { const jj = i + k * W, t = grid[jj]; if (t === E) { swap(i, jj); moved = true; break; } if (t !== WIRE && t !== BULB) break; }
@@ -1050,9 +1186,14 @@ function ENGINE(env) {
               }
               if (R() < 0.35 && fall(i, m, x + d, y + 1)) break;
               if (fall(i, m, x, y + 1)) break;
-              // Snow sloughs down either exposed slope, not just the windward side.
-              if (R() < 0.45 && fall(i, m, x + d, y + 1)) break;
-              if (R() < 0.35 && fall(i, m, x - d, y + 1)) break;
+              // Snow sloughs down either exposed slope, not just the windward side, but it's sticky: packed in by
+              // neighbours it holds a steeper face than sand, so it caps ledges and builds drifts instead of flattening
+              const packed = (x > 0 && grid[i - 1] === SNOW) + (x + 1 < W && grid[i + 1] === SNOW);
+              // Havoc's piles are made by pouring, not by a light fall, so there an open face gives way much sooner:
+              // sticky enough to cap a ledge, not enough to stand as a tower
+              const slump = opts.materialAware ? (packed === 2 ? 0.07 : packed === 1 ? 0.6 : 0.9) : (packed === 2 ? 0.07 : packed === 1 ? 0.2 : 0.45);
+              if (R() < slump && fall(i, m, x + d, y + 1)) break;
+              if (R() < slump * 0.8 && fall(i, m, x - d, y + 1)) break;
               if (life[i] === 1 && !opts.snowEverywhere && y > lightsBottom) { grid[i] = E; break; }
               const wy = wireY[x];
               if (wy > 0 && y < wy && wy - y > (opts.snowEverywhere ? 9 : 5) && R() < 0.15) {
@@ -1069,6 +1210,25 @@ function ENGINE(env) {
             }
             case FIRE: {
               fireCount++;
+              if (opts.materialAware && onWall(i)) {
+                // the panel behind is fuel: it feeds the flame, catches next door, and chars through to the page behind
+                if (life[i] < 34 && R() < 0.55) life[i]++;
+                if (R() < 0.07) { const n = N8[(R() * 8) | 0], nx = x + n[0], ny = y + n[1]; if (nx >= 0 && nx < W && ny >= 0 && ny < H) { const j = ny * W + nx; if (grid[j] === E && onWall(j)) setI(j, FIRE, rr(18, 36)); } }
+                if (R() < 0.05) {
+                  // char spreads as a patch, not a sprinkle: the cell goes, and so do most of its wall neighbours
+                  hole[i] = 1; burntAt[i] = (simulationSteps & 0xffff) || 1; if (crumbs.length < 30000) crumbs.push(i);
+                  for (const n of N8) { const nx = x + n[0], ny = y + n[1]; if (nx < 0 || nx >= W || ny < 0 || ny >= H) continue; const j = ny * W + nx; if (onWall(j) && grid[j] !== PAGE && R() < 0.6) { hole[j] = 1; burntAt[j] = burntAt[i]; wakeAt(j); if (crumbs.length < 30000) crumbs.push(j); } }
+                  // fill the pinholes: a bit of wall mostly surrounded by char goes too, so the burn reads as one sheet
+                  for (let yy = Math.max(1, y - 3); yy <= Math.min(H - 2, y + 3); yy++) for (let xx = Math.max(1, x - 3); xx <= Math.min(W - 2, x + 3); xx++) {
+                    const j = yy * W + xx; if (!onWall(j) || grid[j] === PAGE) continue;
+                    let c = 0; for (const n of N8) if (burntAt[j + n[1] * W + n[0]]) c++;
+                    if (c >= 4) { hole[j] = 1; burntAt[j] = burntAt[i]; wakeAt(j); if (crumbs.length < 30000) crumbs.push(j); }
+                  }
+                  // the burn eats through the panel's rim too, so a patch that reaches the edge opens the tray and it spills
+                  for (const n of N8) for (let k = 1; k <= 2; k++) { const nx = x + n[0] * k, ny = y + n[1] * k; if (nx < 0 || nx >= W || ny < 0 || ny >= H) continue;
+                    const j = ny * W + nx; if (grid[j] === PAGE && layer[j] === 1 && wallBox[boxOf[j]] && R() < 0.7) { set(nx, ny, E); burntAt[j] = burntAt[i]; if (crumbs.length < 30000) crumbs.push(j); } }
+                }
+              }
               if (life[i] <= 1) { if (R() < 0.3) set(x, y, SMOKE, rr(60, 150)); else grid[i] = E; break; }
               life[i]--;
               heatTo(x, y, 650, 0.04);
@@ -1149,16 +1309,25 @@ function ENGINE(env) {
               const j = randN(x, y);
               if (j >= 0) {
                 const t = grid[j];
+                // acid meets fire (2026-12-23, user: they should react to something really messed up): a green fireball,
+                // burning acid flung everywhere, then poison smoke rolling off
+                if (opts.materialAware && (t === FIRE || t === EMBER || t === LAVA) && R() < 0.4) { toxicFlash(x, y); break; }
                 const eats = t === PAGE || t === WOOD || t === PLANT || t === KELP || t === SNOW || t === ICE || t === ASH || t === POWDER || t === PIXEL || t === DRIP || (t === SAND && R() < 0.3) || (t === STONE && R() < 0.12);
                 if (eats && R() < (opts.materialAware&&t===PAGE?(({glass:.005,metal:.025,stone:.01,plastic:.08,wood:.25,paper:.5,ink:.5})[els[owner[j]]?.material]??.3):.3)) { setI(j, R() < 0.5 ? FUME : E, rr(40, 90)); if (R() < 0.3) { set(x, y, FUME, rr(40, 90)); break; } }
                 else if (t === WATER && R() < 0.004) { set(x, y, WATER); break; }
               }
               liquid(i, x, y, m, 4); break;
             }
-            case FUME: { if (life[i] <= 1) { grid[i] = E; break; } life[i]--; if (R() < 0.7) gasMove(i, x, y, m, 0.6); break; }
+            case FUME: { if (life[i] <= 1) { grid[i] = E; break; } life[i]--;
+              // thick poison smoke blackens and eats at what it drifts over
+              if (opts.materialAware && life[i] > 90 && R() < 0.05) { const j = randN(x, y); if (j >= 0) { const t = grid[j]; if (t === PAGE) { char(j, 3); pristine[j] = 0; wakeAt(j); } else if ((t === PLANT || t === KELP) && R() < 0.3) setI(j, E); } }
+              if (R() < 0.7) gasMove(i, x, y, m, life[i] > 120 ? 0.35 : 0.6); break; }
             case POWDER: { if (tAt(x, y) > 220 && R() < 0.3) { explode(x, y, 4); break; } powder(i, x, y, m); break; }
             // Cadence: a picture's pixels pour like sand; very hot ones melt into colour that runs, and set again as it cools
-            case PIXEL: { if (tAt(x, y) > 420 && R() < 0.2) { grid[i] = DRIP; life[i] = rr(90, 220); wakeAt(i); break; } powder(i, x, y, m); break; }
+            case PIXEL: { if (tAt(x, y) > 420 && R() < 0.2) { grid[i] = DRIP; life[i] = rr(90, 220); wakeAt(i); break; }
+              // falling, a picture's pixels scatter a little sideways: straight down, a face poured off in vertical stripes
+              if (opts.materialAware && y + 1 < H && grid[i + W] === E && R() < 0.22) { const d = R() < 0.5 ? -1 : 1; if (fall(i, m, x + d, y + 1)) break; }
+              powder(i, x, y, m); break; }
             case HOLO: { powder(i, x, y, m); if (R() < 0.02) wakeAt(i); break; }   // stays awake a little, so it keeps catching the light
             case PAD: {   // Cadence: a lily pad rides the surface: it drops when the water goes, bobs up when it's covered
               if (y + 1 < H && grid[i + W] === E) { swap(i, i + W); break; }
@@ -1261,7 +1430,7 @@ function ENGINE(env) {
         if (d <= edge) {
           const t = Math.min(1, (edge - d) / (edge * 0.65)), k = 1 - 0.45 * t;
           fling(x + 0.5, y + 0.5, colR[i] * k + 12 * t, colG[i] * k, colB[i] * k, cx, cy, 2.2 + 2.2 * t);
-          setI(i, PIXEL); setI(i, E); hole[i] = 1; pristine[i] = 0;
+          setI(i, PIXEL); setI(i, E); knock(i); pristine[i] = 0;
         } else if (d <= edge + 2.5) { char(i, 30 + (edge + 2.5 - d) * 20); pristine[i] = 0; if (loose.length < 6000) loose.push([i, simulationSteps + 120]); }
         continue;
       }
@@ -1284,6 +1453,21 @@ function ENGINE(env) {
     for (let n = 0; n < 10; n++) spark(cx, cy, (R() - 0.5) * 4, -R() * 3.5, [255, 170 + R() * 60, 60], rr(15, 35));
   }
   const FW_COLS = [[255, 70, 60], [80, 255, 120], [90, 150, 255], [255, 210, 70], [255, 110, 230], [240, 245, 255]];
+  function toxicFlash(cx, cy) {
+    let fuel = 1; set(cx, cy, E);
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { const x = cx + dx, y = cy + dy; if (x < 0 || x >= W || y < 0 || y >= H) continue; if (grid[y * W + x] === ACID && R() < 0.5) { set(x, y, E); fuel++; } }
+    flash = Math.max(flash, Math.min(0.35, 0.08 + fuel * 0.02)); shake = Math.max(shake, Math.min(4, 1 + fuel * 0.3));
+    // the fireball: green flame in front of the page, flung out in a ball
+    for (let k = 0; k < 10 + fuel * 3; k++) { const an = R() * 6.283, sp = 0.4 + R() * 1.3; const p = spark(cx + 0.5, cy + 0.5, Math.cos(an) * sp, Math.sin(an) * sp - 0.3, [160, 255, 80], rr(18, 40), 8); if (p) p.tox = 1; }
+    // burning acid: droplets that eat what they land on
+    for (let k = 0; k < 3 + fuel * 2; k++) { const an = -Math.PI * (0.1 + R() * 0.8), sp = 0.7 + R() * 1.5; spark(cx + 0.5, cy + 0.5, Math.cos(an) * sp, Math.sin(an) * sp, [150, 255, 70], rr(60, 120), 3); }
+    // and the smoke: thick, long-lived, sickly green
+    for (let dy = -3; dy <= 1; dy++) for (let dx = -3; dx <= 3; dx++) { const x = cx + dx, y = cy + dy; if (x < 0 || x >= W || y < 0 || y >= H || grid[y * W + x] !== E || R() > 0.55) continue; set(x, y, FUME, rr(140, 240)); }
+    heatTo(cx, cy, 400, 0.4); events.push(['crack']);
+  }
+  function landAcid(p) {
+    for (let k = 0; k < 4; k++) { const x = p.x | 0, y = (p.y | 0) - k; if (x < 0 || x >= W || y < 0 || y >= H) return; const i = y * W + x; if (grid[i] === E) { set(x, y, ACID); if (y > 0 && grid[i - W] === E && R() < 0.5) set(x, y - 1, FUME, rr(60, 140)); return; } }
+  }
   function spark(x, y, vx, vy, col, lf, kind = 0) { if (parts.length < (kind >= 5 ? 6000 : 2500)) { const p = { x, y, vx, vy, col, life: lf, max: lf, kind }; parts.push(p); return p; } return null; }
   function launch(x, y) {
     const p = spark(x, y, (R() - 0.5) * 0.6, -3.2 - R() * 1.2, FW_COLS[(R() * FW_COLS.length) | 0], rr(28, 50), 1);
@@ -1325,7 +1509,7 @@ function ENGINE(env) {
         continue;
       }
       if (p.kind === 1) { spark(p.x, p.y + 1, (R() - 0.5) * 0.4, 0.3 + R() * 0.5, [255, 190, 90], rr(6, 14)); p.vx += wind * 0.01; }
-      else if (p.kind === 5 || p.kind === 6) { p.vy += 0.09; p.vx *= 0.99; }
+      else if (p.kind === 5 || p.kind === 6 || p.kind === 3) { p.vy += 0.09; p.vx *= 0.99; if (p.kind === 3 && R() < 0.3) { const q = spark(p.x, p.y, (R() - 0.5) * 0.2, -0.2, [140, 255, 70], rr(6, 14), 8); if (q) q.tox = 1; } }
       else { p.vy += p.kind === 2 ? 0.03 : 0.05; p.vx *= 0.985; p.vy *= 0.985; p.vx += wind * 0.004; }
       const nx = p.x + p.vx, ny = p.y + p.vy, x = nx | 0, y = ny | 0;
       if (nx < 0 || x >= W || y >= H) continue;
@@ -1336,6 +1520,7 @@ function ENGINE(env) {
         if (p.kind === 1) { burst(p); continue; }
         if (p.kind === 5) { landPixel(p); continue; }
         if (p.kind === 6) { landDrop(p); continue; }
+        if (p.kind === 3) { landAcid(p); continue; }
         if (m === SNOW && R() < 0.5) set(x, y, WATER);
         else if (m === WATER && R() < 0.2) set(x, y, STEAM, rr(60, 120));
         else if (m === PAGE || m === WOOD) { if (opts.materialAware && m === PAGE) heat(i, PAGE, p.kind === 2 ? 1 : 2); else { char(i, p.kind === 2 ? 4 : 12); pristine[i] = 0; if (R() < (p.kind === 2 ? 0.003 : 0.006)) set(x, y, EMBER, rr(30, 70)); } wakeAt(i); }
@@ -1344,7 +1529,7 @@ function ENGINE(env) {
         continue;
       }
       p.x = nx; p.y = ny;
-      if (p.life <= 0) { if (p.kind === 1) burst(p); else if (p.kind === 5) landPixel(p); else if (p.kind === 6) landDrop(p); continue; }
+      if (p.life <= 0) { if (p.kind === 1) burst(p); else if (p.kind === 5) landPixel(p); else if (p.kind === 6) landDrop(p); else if (p.kind === 3) landAcid(p); continue; }
       out.push(p);
     }
     parts = out;
@@ -1460,11 +1645,11 @@ function ENGINE(env) {
   }
 
   // ---------- light that casts shadows ----------
-  const OPQ = new Float32Array(32);
+  const OPQ = new Float32Array(40);
   OPQ[HOLO] = 1;
-  OPQ[PAGE] = OPQ[STONE] = OPQ[WOOD] = OPQ[SAND] = OPQ[POWDER] = OPQ[PIXEL] = OPQ[DRIP] = 1; OPQ[ASH] = 0.9; OPQ[SNOW] = 0.85; OPQ[PLANT] = 0.75; OPQ[OIL] = 0.6;
+  OPQ[MUD] = OPQ[GRAVEL] = OPQ[DIRT] = OPQ[PAGE] = OPQ[STONE] = OPQ[WOOD] = OPQ[SAND] = OPQ[POWDER] = OPQ[PIXEL] = OPQ[DRIP] = 1; OPQ[ASH] = 0.9; OPQ[SNOW] = 0.85; OPQ[PLANT] = 0.75; OPQ[OIL] = 0.6;
   OPQ[WIRE] = 0.5; OPQ[SMOKE] = 0.4; OPQ[ICE] = 0.35; OPQ[WATER] = OPQ[ACID] = 0.3; OPQ[GLASS] = OPQ[STEAM] = OPQ[FUME] = 0.12;
-  const EMS = new Float32Array(32 * 3);
+  const EMS = new Float32Array(40 * 3);
   const em = (m, r, g, b) => { EMS[m * 3] = r; EMS[m * 3 + 1] = g; EMS[m * 3 + 2] = b; };
   em(FIRE, 0.12, 0.066, 0.018); em(EMBER, 0.1, 0.04, 0.01); em(LAVA, 0.1, 0.035, 0.005); em(BOLT, 0.7, 0.75, 0.9); em(ACID, 0.004, 0.012, 0.003);
   function sweepLight() {
@@ -1749,7 +1934,7 @@ function ENGINE(env) {
       const contacts=new Map();links.set(id,contacts);
       for(const i of e.cells){if(grid[i]!==PAGE||owner[i]!==id)continue;const j=i+W,t=grid[j],other=owner[j];
         if(j>=N){contacts.set(0,(contacts.get(0)||0)+1);continue;}
-        if(other===id||t===E||gas[t]||fluid[t]||t===SNOW)continue;
+        if(other===id||t===E||gas[t]||fluid[t]||soft[t])continue;
         const key=els[other]?.dynamicBody?other:0;contacts.set(key,(contacts.get(key)||0)+1);
       }
     }
@@ -1776,7 +1961,7 @@ function ENGINE(env) {
         for(const i of part){
           const x=i%W;sum+=x;
           const j=i+W,t=grid[j];
-          if(j>=N||(owner[j]!==id&&t!==E&&!gas[t]&&!fluid[t]&&t!==SNOW&&(!els[owner[j]]?.dynamicBody||grounded.has(owner[j])))){
+          if(j>=N||(owner[j]!==id&&t!==E&&!gas[t]&&!fluid[t]&&!soft[t]&&(!els[owner[j]]?.dynamicBody||grounded.has(owner[j])))){
             min=Math.min(min,x);max=Math.max(max,x);
           }
         }
@@ -1819,7 +2004,7 @@ function ENGINE(env) {
       if (rigid && els[id]?.lost && simulationSteps % 30 === id % 30 && !els[id].structure && !els[id].cells.some(c => owner[c] === id)) {
         for (const cid of els[id].children) if (els[cid]) release(cid);
         els[id] = null; boxGone[id] = 1;
-        for (let i = 0; i < N; i++) if (boxOf[i] === id) { hole[i] = 1; wakeAt(i); }
+        for (let i = 0; i < N; i++) if (boxOf[i] === id) { vacate(i); wakeAt(i); }
         continue;
       }
       const e = els[id]; if (!e || e.total === 0 || e.structure || (opts.materialAware&&e.dynamicBody)) continue;
@@ -1894,7 +2079,7 @@ function ENGINE(env) {
       }
       // Crumbs: bits big enough to tumble do, up to a limit. The rest pours down as grains of the picture.
       if (rigid && comp.length < 40 && (comp.length < 8 || sprites.length > 90)) { for (const c of comp) grain(c); continue; }
-      if (rigid && comp.length < 400) for (const c of comp) hole[c] = 1;
+      if (rigid && comp.length < 400) for (const c of comp) knock(c);
       if (e.isBox) {   // the part of a card that breaks off takes the words sitting on it, and leaves the page background behind
         let x0 = W, x1 = 0, y0 = H, y1 = 0;
         for (const c of comp) { const x = c % W, y = (c / W) | 0; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
@@ -1934,9 +2119,25 @@ function ENGINE(env) {
       els[cid] = null; boxGone[cid] = 1;
     }
     const cells = e.cells.filter(c => owner[c] === id);
+    // a long thin rule (an underline, a border) breaks into a few lengths as it comes away, instead of falling as one bar
+    // right across the screen (2026-12-23, user's recording)
+    if (rigid && cells.length > 40 && !e.glyph) {
+      let x0 = W, x1 = 0, y0 = H, y1 = 0; for (const c of cells) { const x = c % W, y = (c / W) | 0; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      const w = x1 - x0 + 1, h = y1 - y0 + 1, horiz = w >= 40 && h <= 5, vert = h >= 40 && w <= 5;
+      if (horiz || vert) {
+        const len = horiz ? w : h, cuts = [0]; while (cuts[cuts.length - 1] < len) cuts.push(cuts[cuts.length - 1] + 14 + ((R() * 16) | 0));
+        const parts = cuts.slice(0, -1).map(() => []);
+        for (const c of cells) { const v = horiz ? (c % W) - x0 : ((c / W) | 0) - y0; let k = 0; while (k + 1 < cuts.length - 1 && v >= cuts[k + 1]) k++; parts[k].push(c); }
+        let first = true;
+        for (const part of parts) if (part.length) { const s = makeSprite(part, 0, e.material); s.hasTexture = captured.has(id); if (first && e.bodyIdentity) s.bodyIdentity = e.bodyIdentity; else if (e.bodyIdentity) s.parentIdentity = e.bodyIdentity; s.va += (R() - 0.5) * 0.02; first = false; }
+        els[id] = null; boxGone[id] = 1;
+        if (opts.materialAware && e.isBox) for(let i=0;i<N;i++) if(boxOf[i]===id) {vacate(i);wakeAt(i);}
+        return;
+      }
+    }
     if (cells.length) {const s=makeSprite(cells, 0, e.material);s.hasTexture=rigid && captured.has(id);if(rigid && e.glyph && !e.lost){s.glyph=id;s.originX=s.x;s.originY=s.y;}if(e.bodyIdentity)s.bodyIdentity=e.bodyIdentity;}
     els[id] = null; boxGone[id] = 1;
-    if (opts.materialAware && e.isBox) for(let i=0;i<N;i++) if(boxOf[i]===id) {hole[i]=1;wakeAt(i);}
+    if (opts.materialAware && e.isBox) for(let i=0;i<N;i++) if(boxOf[i]===id) {vacate(i);wakeAt(i);}
   }
   function makeSprite(cells, depth, material = 'legacy') {
     let sx = 0, sy = 0;
@@ -1952,7 +2153,7 @@ function ENGINE(env) {
       s.dx[k] = x - cx; s.dy[k] = y - cy; s.cr[k] = colR[i]; s.cg[k] = colG[i]; s.cb[k] = colB[i]; s.cl[k] = life[i]; s.cm[k] = grid[i]; if(s.uv){s.uv[k]=textureSource[i];textureSource[i]=-1;}
       s.maxR = Math.max(s.maxR, Math.hypot(s.dx[k], s.dy[k]));
       if (x === 0 || x === W - 1 || !seen.has(i - 1) || !seen.has(i + 1) || !seen.has(i - W) || !seen.has(i + W)) edge.push(k);
-      if(opts.materialAware && (layer[i]===1 || layer[i]===2 && boxGone[boxOf[i]]))hole[i]=1;
+      if(opts.materialAware && (layer[i]===1 && !wallBox[boxOf[i]] || layer[i]===2 && boxGone[boxOf[i]]))vacate(i); else if(opts.materialAware && layer[i]===1 && rimCell[i])hole[i]=1;
       grid[i] = E; owner[i] = 0; pristine[i] = 0; life[i] = 0; wakeAt(i);
     }
     s.edge = Int32Array.from(edge);
@@ -2078,7 +2279,7 @@ function ENGINE(env) {
       if (py >= H || px < 0 || px >= W) return true;
       if (py < 0) continue;
       const t = grid[py * W + px];
-      if (t !== E && !gas[t] && !fluid[t] && !(opts.materialAware && t===SNOW)) return true;
+      if (t !== E && !gas[t] && !fluid[t] && !(opts.materialAware && soft[t])) return true;
     }
     return false;
   }
@@ -2090,7 +2291,7 @@ function ENGINE(env) {
       const px=Math.round(x+rx),py=Math.round(y+ry);
       if(px<0||px>=W||py<0)continue;
       const t=py>=H?STONE:grid[py*W+px];
-      if(t!==E&&!gas[t]&&!fluid[t]&&t!==SNOW){sum+=rx;n++;}
+      if(t!==E&&!gas[t]&&!fluid[t]&&!soft[t]){sum+=rx;n++;}
     }
     return n?sum/n:0;
   }
@@ -2099,7 +2300,7 @@ function ENGINE(env) {
     for(let q=0;q<s.edge.length;q+=stride){
       const k=s.edge[q],x=Math.round(s.x+co*s.dx[k]-si*s.dy[k]),y=Math.round(s.y+si*s.dx[k]+co*s.dy[k]);
       if(x<0||x>=W||y<0||y>=H)continue;
-      const i=y*W+x;if(!fluid[grid[i]]&&grid[i]!==SNOW)continue;
+      const i=y*W+x;if(!fluid[grid[i]]&&!soft[grid[i]])continue;
       const side=s.dx[k]<0?-1:1;
       for(const [dx,dy] of [[side,0],[side*2,0],[0,-1],[-side,0]]){
         const nx=x+dx,ny=y+dy;if(nx<0||nx>=W||ny<0||ny>=H)continue;
@@ -2161,7 +2362,8 @@ function ENGINE(env) {
   function createRigidWorld() {
     if (!globalThis.Matter && typeof importScripts === 'function') importScripts('matter.min.js', 'glyph-physics.js');
     const Matter = globalThis.Matter;
-    const { Engine, Bodies, Body, Composite } = Matter;
+    const { Engine, Bodies, Body, Composite, Constraint } = Matter;
+    const links = [];   // the wrecking ball's chain: joints between bodies, dropped once either end has left the world
     const engine = Engine.create();
     engine.gravity.scale = .00042;
     const world = engine.world, registry = new Map(), terrain = new Map();
@@ -2202,7 +2404,7 @@ function ENGINE(env) {
           while (x<W) {
             const i=y*W+x, m=grid[i];
             if (m===PAGE) { const k=ownerKind[owner[i]]; if (!(k===1 || (k===2 && layer[i]===2 && !boxGone[boxOf[i]]))) break; }
-            else if (!(m===STONE || m===ICE || m===GLASS || m===WOOD || m===SURF)) break;
+            else if (!(m===STONE || m===ICE || m===GLASS || m===WOOD || m===SURF || m===DIRT || m===GRAVEL)) break;   // packed earth and stones hold a body up; mud doesn't, so it sinks in
             x++;
           }
           if (start===x) { x++; continue; }
@@ -2262,7 +2464,11 @@ function ENGINE(env) {
         boxes=HavocGlyph.outline(mask,cols,rows,left-.5,top-.5,cols,rows);
       }
       const b=s.glyph ? HavocGlyph.body(Matter,s.x,s.y,w,h,s.a,feel,boxes)
+        : s.round ? Bodies.circle(s.x,s.y,s.round,{...feel,angle:s.a})
         : Bodies.rectangle(s.x,s.y,w,h,{...feel,angle:s.a});
+      if(s.chainGroup)b.collisionFilter.group=s.chainGroup;
+      if(s.roller)b.roller=s.roller;
+      if(s.wrecker)b.wrecker=true;
       if(!s.glyph && (s.parentIdentity || s.shard) && s.edge.length>=3){
         const co=Math.cos(s.a),sn=Math.sin(s.a);
         const hull=Matter.Vertices.hull(Array.from(s.edge,k=>({x:s.x+s.dx[k]*co-s.dy[k]*sn,y:s.y+s.dx[k]*sn+s.dy[k]*co})));
@@ -2539,6 +2745,43 @@ function ENGINE(env) {
         else deform(s,x,y,energy*3);
         return;
       }
+      if (kind==='ball' || kind==='roller') {
+        // a disc of metal cells: the wrecking ball (on a chain from the top of the screen) or the roller (a drum that drives itself)
+        const R0=kind==='ball'?10:9, disc=(cx,cy,rad,shade)=>{
+          const s={x:cx,y:cy,n:0,material:'metal',bodyIdentity:++bodySequence,a:0,va:0,vx:0,vy:0,dx:[],dy:[],edge:[],cr:[],cg:[],cb:[],maxR:rad,round:rad};
+          for(let v=-rad;v<=rad;v++)for(let u=-rad;u<=rad;u++){const d=Math.hypot(u,v);if(d>rad+.3)continue;
+            s.dx.push(u);s.dy.push(v);if(d>rad-1)s.edge.push(s.n);
+            const lit=Math.max(0,1-Math.hypot(u+rad*.35,v+rad*.35)/(rad*1.3)),l=shade(u,v,d,lit);s.cr.push(l[0]);s.cg.push(l[1]);s.cb.push(l[2]);s.n++;}
+          s.cl=new Uint8Array(s.n);return s;};
+        if(kind==='roller'){
+          const dir=x<W/2?1:-1, s=disc(x,y,R0,(u,v,d,lit)=>{const band=d>R0-2?60:(Math.abs(u)<1.2||Math.abs(v)<1.2)?120:96;const l=band+lit*90;return [l+40,l+30,l-20];});
+          s.roller=dir;s.vx=dir*1.5;sprites.push(s);register(s);events.push(['horn']);return;
+        }
+        // the wrecking ball: pinned at the top of the screen above where you click, let go from up to the side
+        // the ball starts where you click (open space, presumably) and the pivot is up and across from it, so it swings
+        // down and through towards the middle of the screen
+        // clicked on something solid? start just above it instead, or the ball begins stuck inside a panel
+        const solidAt=(cx,cy)=>{for(let v=-R0;v<=R0;v+=2)for(let u=-R0;u<=R0;u+=2){if(u*u+v*v>R0*R0)continue;const xx=Math.round(cx+u),yy=Math.round(cy+v);if(xx<0||xx>=W||yy<0||yy>=H)return true;const t=grid[yy*W+xx];if(t===PAGE||t===STONE||t===WOOD||t===GLASS||t===ICE)return true;}return false;};
+        if(solidAt(x,y)){let best=null;for(let r=2;r<80&&!best;r+=2)for(let k=0;k<16&&!best;k++){const a=k/16*Math.PI*2,cx=Math.round(x+Math.cos(a)*r),cy=Math.round(y+Math.sin(a)*r);if(cy>R0+8&&cy<H-R0-2&&cx>R0&&cx<W-R0&&!solidAt(cx,cy))best=[cx,cy];}if(best){x=best[0];y=best[1];}}
+        const py=3, side=x<W/2?1:-1, drop=Math.max(20,y-py), px=Math.max(4,Math.min(W-4,x+side*drop*0.9));
+        const L=Math.hypot(x-px,y-py), th=Math.atan2(x-px,y-py);
+        const bx=x, by=y, group=-(bodySequence+1);
+        const ball=disc(bx,by,R0,(u,v,d,lit)=>{const l=40+lit*150+(d>R0-1?-12:0);return [l,l+4,l+10];});ball.chainGroup=group;ball.wrecker=true;
+        const n=Math.max(4,Math.floor((L-R0)/5)), dxu=Math.sin(th), dyu=Math.cos(th), step=(L-R0)/n;
+        const bodies=[];
+        for(let k=0;k<n;k++){
+          const cx=px+dxu*step*(k+.5), cy=py+dyu*step*(k+.5), s={x:cx,y:cy,n:0,material:'metal',bodyIdentity:++bodySequence,a:-th,va:0,vx:0,vy:0,dx:[],dy:[],edge:[],cr:[],cg:[],cb:[],maxR:3,chainGroup:group,front:true};   // the chain hangs in front of the page; the ball hits it
+          for(let v=-2;v<=2;v++)for(let u=-1;u<=1;u++){s.dx.push(u);s.dy.push(v);if(Math.abs(u)===1||Math.abs(v)===2)s.edge.push(s.n);const l=(k%2?92:120)+(u===-1?24:0);s.cr.push(l);s.cg.push(l+3);s.cb.push(l+8);s.n++;}
+          s.cl=new Uint8Array(s.n);sprites.push(s);bodies.push(register(s));
+        }
+        sprites.push(ball);const bb=register(ball);
+        const half={x:dxu*step/2,y:dyu*step/2};
+        const join=(o)=>{const c=Constraint.create({stiffness:.95,damping:.05,...o});Composite.add(world,c);links.push(c);};
+        join({pointA:{x:px,y:py},bodyB:bodies[0],pointB:{x:-half.x,y:-half.y},length:0});
+        for(let k=0;k+1<n;k++)join({bodyA:bodies[k],pointA:{x:half.x,y:half.y},bodyB:bodies[k+1],pointB:{x:-half.x,y:-half.y},length:.3});
+        join({bodyA:bodies[n-1],pointA:{x:half.x,y:half.y},bodyB:bb,pointB:{x:-dxu*R0,y:-dyu*R0},length:.3});
+        return;
+      }
       if (kind==='weight') {
         // Keep mass predictable. Vary machining marks and the brushed finish.
         const w=24,h=14,n=w*h, finish=bodySequence%3;
@@ -2557,7 +2800,9 @@ function ENGINE(env) {
         sprites.push(s);
         return;
       }
-      if(kind==='sink') sink={x,y,r:r*2,life:150};
+      // the black hole pulls the loose world in too (snow, water, fire, debris), not only bodies and words, so what you see
+      // spiralling into it is the page's own matter
+      if(kind==='sink'){sink={x,y,r:r*2,life:150};sinks.push({x,y,r:2,max:Math.min(90,r*2),grow:Math.min(90,r*2)/40,t:0,life:150,ate:0});}
       if(kind!=='shoot' && kind!=='sink')return;
       let nearest=Infinity, word;
       const ids=new Set();
@@ -2625,6 +2870,20 @@ function ENGINE(env) {
           if(t===FIRE||t===EMBER||t===LAVA||grid[i+W]===FIRE||grid[i-W]===FIRE){if(!creeps)hot=true;else if(R()<(t===LAVA?.2:.02))igniteBody(s,k);}
           if(t===E){grid[i]=SURF;occupied[i]=1;covered[coveredCount++]=i;}
           else if(t===WATER&&!occupied[i]){occupied[i]=1;submerged.push(i);}
+          else if(t===SNOW&&opts.materialAware&&s.moved){
+            // Snow (2026-12-22, user: weights went straight through it): a body ploughs it aside, out to the side it is
+            // on or up over itself, and only if there's nowhere to go is it packed away
+            const x=i%W,side=s.dx[k]<0?-1:1;let to=-1;
+            for(let d=1;d<=5&&to<0;d++)for(const [dx,dy] of [[side*d,0],[side*d,-1],[0,-d],[-side*d,0]]){const nx=x+dx,ny=((i/W)|0)+dy;if(nx<0||nx>=W||ny<0)continue;const j=ny*W+nx;if(grid[j]===E&&!occupied[j]){to=j;break;}}
+            if(to>=0)swap(i,to);else setI(i,E);
+            grid[i]=SURF;occupied[i]=1;covered[coveredCount++]=i;
+          }
+        }
+        // and it doesn't sink to the bottom: the snow under it is pressed into a hard crust it comes to rest on. A fast,
+        // heavy drop sinks further before the crust holds.
+        if(opts.materialAware&&s.moved){
+          const sp=Math.hypot(s.vx||0,s.vy||0),hold=Math.max(.06,.45-sp*.08-Math.min(.2,s.n/6000));
+          for(let k=0;k<s.n;k++){const i=s.at[k];if(i<0||i+W>=N)continue;if(grid[i+W]===SNOW&&R()<hold){setI(i+W,ICE);life[i+W]=0;}}
         }
         // After volume exclusion the interior is dry. Estimate the immersed
         // fraction from the waterline at both flanks instead of counting only
@@ -2789,6 +3048,31 @@ function ENGINE(env) {
       });
       sprites=kept.concat(sprites);
       // Short steps keep heavy loads on thin pieces from being thrown off again.
+      if(links.length && simulationSteps%20===0){const live=new Set(world.bodies);for(let k=links.length-1;k>=0;k--){const c=links[k];if((c.bodyA&&!live.has(c.bodyA))||(c.bodyB&&!live.has(c.bodyB))){Composite.remove(world,c);links.splice(k,1);}}}
+      // the roller drives itself along
+      for(const b of world.bodies)if(b.roller){
+        Body.setAngularVelocity(b,b.roller*.09);if(Math.abs(b.velocity.x)<1.2)Body.setVelocity(b,{x:b.velocity.x+b.roller*.08,y:b.velocity.y});
+        // and flattens the ground in front of it: loose earth above where the drum touches down is cut off and pressed into
+        // the dips just ahead, and snow under it packs into ice
+        const r=b.circleRadius||9, cx=Math.round(b.position.x), bot=Math.round(b.position.y+r), dir=b.roller;
+        let carry=[];
+        for(let dx=r-2;dx<=r+1;dx++){const x=cx+dir*dx;if(x<0||x>=W)continue;
+          for(let y=Math.max(0,bot-2*r);y<bot-1&&y<H;y++){const i=y*W+x,m=grid[i];if(m===DIRT||m===MUD||m===SAND||m===GRAVEL||m===SNOW||m===ASH){carry.push([m,life[i]]);set(x,y,E);}}}
+        for(let dx=r;dx<=r+6&&carry.length;dx++){const x=cx+dir*dx;if(x<0||x>=W)continue;
+          for(let y=bot;y<Math.min(H,bot+4)&&carry.length;y++){const i=y*W+x;if(grid[i]===E){const [m,l]=carry.pop();set(x,y,m,l);}}}
+        for(let dx=-r+2;dx<=r-2;dx++){const x=cx+dx;if(x<0||x>=W||bot>=H)continue;const i=bot*W+x;if(grid[i]===SNOW)set(x,bot,ICE);}
+      }
+      // the wrecking ball breaks what it hits: small things come loose and fly, big panels crumble where it strikes
+      for(const b of world.bodies)if(b.wrecker){
+        const sp=Math.hypot(b.velocity.x,b.velocity.y);if(sp<1.1)continue;
+        const r=(b.circleRadius||10)+2, cx=b.position.x, cy=b.position.y, hit=new Set();
+        for(let y=Math.max(0,Math.floor(cy-r));y<=Math.min(H-1,Math.ceil(cy+r));y++)for(let x=Math.max(0,Math.floor(cx-r));x<=Math.min(W-1,Math.ceil(cx+r));x++){
+          if((x-cx)**2+(y-cy)**2>r*r)continue;const i=y*W+x;if(grid[i]!==PAGE)continue;const id=owner[i],e=els[id];if(!e||e.structure)continue;
+          if(e.total<1500&&!e.wall)hit.add(id);else if(R()<Math.min(.9,sp*.25))grain(i);
+        }
+        for(const id of hit){const before=sprites.length;release(id);for(let k=before;k<sprites.length;k++){const p=sprites[k];const dx=p.x-cx,dy=p.y-cy,d=Math.hypot(dx,dy)||1;p.vx=b.velocity.x*.8+dx/d*sp*.6;p.vy=b.velocity.y*.8+dy/d*sp*.6-.5;p.va=(R()-.5)*.1;}}
+        if(hit.size)events.push(['crack']);
+      }
       for(let k=0;k<4;k++)Engine.update(engine,1000/240);
       for(const s of sprites){
         const b=registry.get(s.bodyIdentity);
@@ -2798,7 +3082,13 @@ function ENGINE(env) {
       resolveContacts();
       for(const s of tears)if(registry.has(s.bodyIdentity))fracture(s,1,1,grab ? {x:grab.x,y:grab.y} : undefined);
     }
-    return {cover,solve,effect,bounds,get footprint(){return covered.subarray(0,coveredCount);},remove,get displaced(){return displaced;},get sink(){return sink;}};
+    // the Cut tool through the wrecking ball's chain: the joint it crosses lets go
+    function cutChain(x0,y0,x1,y1){
+      const dx=x1-x0,dy=y1-y0,l2=dx*dx+dy*dy||1;
+      for(let k=links.length-1;k>=0;k--){const c=links[k];if(!c.bodyB)continue;const p=Constraint.pointBWorld(c),t=Math.max(0,Math.min(1,((p.x-x0)*dx+(p.y-y0)*dy)/l2));
+        if(Math.hypot(x0+dx*t-p.x,y0+dy*t-p.y)<4.5){Composite.remove(world,c);links.splice(k,1);events.push(['clank']);}}
+    }
+    return {cutChain,cover,solve,effect,bounds,get footprint(){return covered.subarray(0,coveredCount);},remove,get displaced(){return displaced;},get sink(){return sink;}};
   }
 
   function updateSprites() {
@@ -2972,8 +3262,8 @@ function ENGINE(env) {
       const x = samples?samples[q][1]:Math.round(s.x + c * s.dx[k] - sn * s.dy[k]), y = samples?samples[q][2]:Math.round(s.y + sn * s.dx[k] + c * s.dy[k]);
       if (x < 0 || x >= W || y < 0 || y >= H) continue;
       const i = y * W + x, t = grid[i];
-      if (t !== E && !gas[t] && !fluid[t] && !(opts.materialAware && t===SNOW)) continue;
-      if(opts.materialAware && (fluid[t]||t===SNOW)) { let dest=-1; for(let d=1;d<=4&&dest<0;d++){for(const [dx,dy] of [[-d,0],[d,0],[0,-d],[0,d]]){const nx=x+dx,ny=y+dy;if(nx>=0&&nx<W&&ny>=0&&ny<H&&grid[ny*W+nx]===E){dest=ny*W+nx;break;}}} if(dest<0)continue;swap(i,dest); }
+      if (t !== E && !gas[t] && !fluid[t] && !(opts.materialAware && soft[t])) continue;
+      if(opts.materialAware && (fluid[t]||soft[t])) { let dest=-1; for(let d=1;d<=4&&dest<0;d++){for(const [dx,dy] of [[-d,0],[d,0],[0,-d],[0,d]]){const nx=x+dx,ny=y+dy;if(nx>=0&&nx<W&&ny>=0&&ny<H&&grid[ny*W+nx]===E){dest=ny*W+nx;break;}}} if(dest<0)continue;swap(i,dest); }
       if(textureSource)textureSource[i]=s.uv?.[k]??-1;
       grid[i] = s.cm[k]; life[i] = s.cl[k]; colR[i] = s.cr[k]; colG[i] = s.cg[k]; colB[i] = s.cb[k]; shade[i] = (R() * 256) | 0;
       owner[i] = id < 65536 ? id : 0; pristine[i] = 0; stamp[i] = tick; wakeAt(i);
@@ -3011,7 +3301,7 @@ function ENGINE(env) {
         continue;
       }
       const solidT = tool === WOOD || tool === STONE || tool === ICE;
-      if (solidT || R() < (tool === SNOW || tool === PLANT ? 0.5 : 0.35)) set(x, y, tool, tool === STEAM ? rr(150, 250) : tool === PLANT ? 24 : 0);
+      if (solidT || R() < (tool === SNOW || tool === PLANT ? 0.5 : 0.35)) set(x, y, tool, tool === STEAM ? rr(150, 250) : tool === PLANT ? 24 : tool === MUD ? 255 : 0);
     }
   }
   function line(x0, y0, x1, y1, tool, brush) {
@@ -3069,19 +3359,56 @@ function ENGINE(env) {
       case 'launch': launch(ev[1], ev[2]); break;
       case 'strike': strike(ev[1], ev[2]); break;
       case 'ignite': ignite(); break;
+      // glowing sparks only, no fire cells: the Living World's volcano smoulders without setting the page alight
+      case 'sparks': { const [, x, y, n, w] = ev; for (let k = 0; k < Math.min(60, n); k++) spark(x + (R() - 0.5) * w, y, (R() - 0.5) * 0.5, -0.35 - R() * 0.9, [255, 120 + R() * 110, 40 + R() * 40], rr(30, 80)); break; }
       case 'snow': for (let k = 1; k < ev.length; k += 2) landSnow(ev[k], ev[k + 1]); break;
+      case 'dig': {
+        // the digger's bucket: scoop up the loose earth (and whatever's in it) under the click, keep it until the next click
+        const [, x, y, r] = ev, rad = Math.max(3, Math.min(24, r | 0));
+        for (let dy = -rad; dy <= rad; dy++) for (let dx = -rad; dx <= rad; dx++) {
+          if (dx * dx + dy * dy > rad * rad || bucket.length >= 2500) continue;
+          const xx = x + dx, yy = y + dy; if (xx < 0 || xx >= W || yy < 0 || yy >= H) continue;
+          const i = yy * W + xx, m = grid[i];
+          if (m === DIRT || m === MUD || m === GRAVEL || m === SAND || m === SNOW || m === ASH || m === WATER || m === POWDER || m === HOLO) { bucket.push(m, life[i]); set(xx, yy, E); }
+        }
+        break;
+      }
+      case 'dump': {
+        // tip it out: a loose, lumpy spill that pours down from where you click (a solid square of it hung in the air)
+        const [, x, y] = ev, total = bucket.length / 2, rad = Math.max(3, Math.round(Math.sqrt(total / 1.4)));
+        for (let tries = 0; tries < total * 6 && bucket.length; tries++) {
+          const a = R() * Math.PI * 2, d = Math.sqrt(R()) * rad * (1 + tries / (total * 3)), xx = Math.round(x + Math.cos(a) * d), yy = Math.round(y + Math.sin(a) * d * 1.4);
+          if (xx < 0 || xx >= W || yy < 0 || yy >= H || grid[yy * W + xx] !== E) continue;
+          const l = bucket.pop(), m = bucket.pop(); set(xx, yy, m, l);
+        }
+        bucket.length = 0;
+        break;
+      }
       // Cadence: drop matter at a cell ([x, y, material, radius, chance, lifeLo, lifeHi])
       case 'spawn': {
         const [, cx, cy, m, r, chance, lo, hi] = ev;
         for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
           if (dx * dx + dy * dy > r * r) continue; const x = cx + dx, y = cy + dy;
           if (x < 0 || x >= W || y < 0 || y >= H || grid[y * W + x] !== E || R() > chance) continue;
-          set(x, y, m, m === FIRE || m === EMBER || m === STEAM || m === SMOKE ? rr(lo, hi) : 0);
+          set(x, y, m, m === FIRE || m === EMBER || m === STEAM || m === SMOKE || m === PLANT ? rr(lo, hi) : 0);   // a planted seed brings the energy to grow
         }
         break;
       }
       case 'heat': { const [, x, y, t, rad] = ev; for (let dy = -rad; dy <= rad; dy++) for (let dx = -rad; dx <= rad; dx++) { const xx = x + dx * HB, yy = y + dy * HB; if (xx >= 0 && xx < W && yy >= 0 && yy < H) { heatTo(xx, yy, t, 0.5); wakeAt(yy * W + xx); } } break; }
       // Cadence: warmth at the caret melts the snow and ice around it into water that runs off (typing fire)
+      case 'plough': {
+        // a quick swipe of the pointer shoves settled snow aside, in the direction it's moving, and kicks a little up
+        const [, cx, cy, ddx, ddy] = ev, len = Math.hypot(ddx, ddy) || 1, ux = ddx / len, uy = ddy / len, r = 4;
+        for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+          if (dx * dx + dy * dy > r * r) continue;
+          const x = cx + dx, y = cy + dy; if (x < 0 || x >= W || y < 0 || y >= H) continue;
+          const i = y * W + x; if (grid[i] !== SNOW) continue;
+          let moved = false;
+          for (let k = 2; k <= 6 && !moved; k++) { const nx = Math.round(x + ux * k), ny = Math.round(y + uy * k - 1); if (nx < 0 || nx >= W || ny < 0 || ny >= H) break; const j = ny * W + nx; if (grid[j] === E) { swap(i, j); moved = true; } }
+          if (!moved && y > 0 && grid[i - W] === E && R() < 0.5) swap(i, i - W);
+        }
+        break;
+      }
       case 'melt': {
         const [, cx, cy, r, rx] = ev, w = rx || r;
         for (let dy = -r; dy <= Math.ceil(r / 3); dy++) for (let dx = -w; dx <= w; dx++) {
@@ -3192,7 +3519,7 @@ function ENGINE(env) {
         else if(kind==='heat'&&intensityScale()>0)for(let dy=-radius;dy<=radius;dy++)for(let dx=-radius;dx<=radius;dx++){const xx=Math.round(x+dx),yy=Math.round(y+dy),d2=dx*dx+dy*dy;if(d2<=radius*radius&&xx>=0&&xx<W&&yy>=0&&yy<H){const f=1-d2/(radius*radius);if(!(dx&1)&&!(dy&1))heatTo(xx,yy,Math.max(0,Math.min(1500,power*intensityScale()*(.4+.6*f))),.85);const i=yy*W+xx;if(grid[i]===PAGE){const c=Math.round(85*intensityScale()*f*(.85+.3*R()));if(c>2){char(i,c);pristine[i]=0;}}wakeAt(i);}}   // every cell, fading towards the edge (stepping by two left a grid of dots)
         break;
       }
-      case 'slice': if(opts.materialAware){const [,x0,y0,x1,y1]=ev;if([x0,y0,x1,y1].every(Number.isFinite))slice(x0,y0,x1,y1);} break;
+      case 'slice': if(opts.materialAware){const [,x0,y0,x1,y1]=ev;if([x0,y0,x1,y1].every(Number.isFinite)){rigid?.cutChain?.(x0,y0,x1,y1);slice(x0,y0,x1,y1);}} break;
       case 'singleStep': opts.singleStep=true; break;
       case 'dropAt': { const [,x,y,vx,vy,va]=ev; if(!opts.materialAware||x<0||x>=W||y<0||y>=H)break; const id=owner[y*W+x]; if(!id||!els[id])break; const before=sprites.length; release(id); if(sprites.length>before){const s=sprites[sprites.length-1];s.vx=Math.max(-6,Math.min(6,vx||0));s.vy=Math.max(-6,Math.min(6,vy||0));s.va=Math.max(-.08,Math.min(.08,va||0));} break; }
       case 'clearAt': { const [, cx, cy, r] = ev; for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) { if (dx * dx + dy * dy > r * r) continue; const x = cx + dx, y = cy + dy; if (x < 0 || x >= W || y < 0 || y >= H) continue; const i = y * W + x, g = grid[i]; if (g !== SURF && g !== WIRE && g !== BULB && g !== E) { setI(i,E,0); } } break; }
@@ -3211,7 +3538,8 @@ function ENGINE(env) {
   function advanceTick() {
     opts.singleStep=false;simulationSteps++;
     if (opts.storm && view.top < H) {
-      for (let n = 0; n < 2; n++) { const x = (R() * W) | 0, i = view.top * W + x; if (grid[i] === E && R() < 0.5) set(x, view.top, WATER); }
+      // rain starts at the first open cell from the top, so a site header across the top doesn't keep it all off the page
+      for (let n = 0; n < 3; n++) { if (R() < 0.5) continue; const x = (R() * W) | 0; let y = view.top; const lim = Math.min(H - 1, view.top + (H >> 1)); while (y < lim && grid[y * W + x] !== E) y++; if (grid[y * W + x] === E) set(x, y, WATER); }
       if (R() < 0.006) strike((R() * W) | 0, Math.min(H - 1, view.top + rr(60, Math.max(61, view.viewH))));
     }
     if (opts.rain > 0 && view.top < H) for (let n = 0; n < opts.rain; n++) { const x = (R() * W) | 0, i = view.top * W + x; if (grid[i] === E) set(x, view.top, WATER); }
@@ -3299,6 +3627,9 @@ function ENGINE(env) {
     FIREC[n] = rgb(a[1][0] + (b[1][0] - a[1][0]) * u, a[1][1] + (b[1][1] - a[1][1]) * u, a[1][2] + (b[1][2] - a[1][2]) * u);
   }
   const EMB = [rgb(255, 170, 60), rgb(230, 80, 20), rgb(120, 28, 10)];
+  // toxic flame: acid burning, deep green to sickly yellow-white
+  const TOXC = new Uint32Array(64);
+  for (let n = 0; n < 64; n++) { const t = n / 63; TOXC[n] = rgb(30 + t * t * 220, 90 + t * 165, 20 + t * t * t * 160); }
   const PR = new Float32Array(512), PG = new Float32Array(512), PB = new Float32Array(512);
   const pal = (m, r, g, b, v) => { for (let s = 0; s < 16; s++) { const k = (R() - 0.5) * v; PR[m*16+s] = r + k; PG[m*16+s] = g + k * 0.9; PB[m*16+s] = b + k * 0.8; } };
   pal(SAND, 214, 182, 112, 44); pal(ICE, 168, 214, 240, 22); pal(STONE, 96, 98, 106, 34); pal(ASH, 92, 90, 88, 26); pal(POWDER, 50, 48, 47, 20);
@@ -3448,7 +3779,7 @@ function ENGINE(env) {
         for (let x = x0; x < x1; x++) {
           const i = y * W + x, m = grid[i];
           let depth = depthA[x], liq = liqA[x];
-          solid[i] = m === WIRE || m === BULB ? 2 : (m !== E && !gas[m] && m !== BOLT) ? 1 : 0;
+          solid[i] = m === WIRE || m === BULB ? 2 : m === PAGE && layer[i] === 1 && wallBox[boxOf[i]] ? 3 : (m !== E && !gas[m] && m !== BOLT) ? 1 : 0;   // 3: a wall's rim, which snowflakes fall past
           do {
             lbuf[i] = 0;
             if (m !== E) {
@@ -3466,7 +3797,12 @@ function ENGINE(env) {
             let cr = -1, cg = 0, cb = 0;
             if (Ly) {
               if (m === PAGE && sharp && (opts.materialAware ? life[i] < toast && textureSource[i] === i : pristine[i] && life[i] === 0)) { buf[i] = 0; lbuf[i] = 0xff000000; depth++; liq = 0; continue; }   // untouched: the real page shows
-              if (Ly === 2 && !boxGone[boxOf[i]] && !hole[i] && boxCol[boxOf[i]]) { const c = boxCol[boxOf[i]]; cr = c[0]; cg = c[1]; cb = c[2]; } else { cr = bgR; cg = bgG; cb = bgB; }
+              if (m === E && hideGone && !hole[i] && glyphEl[origOwner[i]] && !els[origOwner[i]] && !(rigid && burntAt[i])) { buf[i] = 0; depth = 0; liq = 0; continue; }
+              if (Ly === 1 && wallBox[boxOf[i]] && !hole[i] && !boxGone[boxOf[i]]) {
+                // an empty bit of a back wall: the real panel shows through; anything in front is drawn over its colour
+                if (m === E && !(rigid && burntAt[i])) { buf[i] = 0; depth = 0; liq = 0; continue; }
+                const c = boxCol[boxOf[i]]; cr = c[0]; cg = c[1]; cb = c[2];
+              } else if (Ly === 2 && !boxGone[boxOf[i]] && !hole[i] && boxCol[boxOf[i]]) { const c = boxCol[boxOf[i]]; cr = c[0]; cg = c[1]; cb = c[2]; } else if (back) { cr = back[i * 3]; cg = back[i * 3 + 1]; cb = back[i * 3 + 2]; } else { cr = bgR; cg = bgG; cb = bgB; }
             }
             let r, g, b;
             switch (m) {
@@ -3475,8 +3811,14 @@ function ENGINE(env) {
                   // Burnt-out page (2026-12-22, user: big fires stay, but leave glowing char and ash, not black holes):
                   // mottled char with flecks of pale ash, and a few specks that glow on and fade over ~15 seconds.
                   const sh = shade[i], n = sh & 15, age = (simulationSteps - burntAt[i]) & 0xffff;
-                  let r = 31 + n, g = 27 + n * 0.85, b = 25 + n * 0.7;
-                  if ((sh >> 4) < 1) { r = 76 + n; g = 72 + n; b = 69 + n; }   // ash
+                  // 2026-12-23 (user: a burnt photo turned into a big jet-black void): char is a deep brown now, the rim next
+                  // to unburnt page stays as a charred edge, and the middle slowly turns to ash and falls away over about half a
+                  // minute, so what's behind shows through
+                  const rim = grid[i - 1] === PAGE || grid[i + 1] === PAGE || grid[i - W] === PAGE || grid[i + W] === PAGE || grid[i - 2] === PAGE || grid[i + 2] === PAGE || grid[i - 2 * W] === PAGE || grid[i + 2 * W] === PAGE;
+                  if (!rim && age > 1200 && ((i * 2654435761) >>> 24) / 255 < (age - 1200) / 1800) { buf[i] = cr >= 0 ? rgb(cr, cg, cb) : 0; depth = 0; liq = 0; continue; }
+                  let r = 48 + n, g = 33 + n * 0.75, b = 22 + n * 0.5;
+                  if (rim) { r = 34 + n; g = 22 + n * 0.6; b = 16 + n * 0.4; }
+                  if ((sh >> 4) < 1) { r = 92 + n; g = 84 + n; b = 76 + n; }   // ash
                   else if (age < 900 && (sh & 0x70) === 0 && ((sh >> 3) & 1)) {   // an ember still glowing in the char
                     const gl = (1 - age / 900) * (0.55 + 0.45 * Math.sin(fc * 0.21 + sh));
                     r += (255 - r) * gl; g += (118 - g) * gl; b += (36 - b) * gl * 0.5;
@@ -3518,7 +3860,7 @@ function ENGINE(env) {
                 buf[i]=over(66,62,60,Math.min(life[i]/90,1)*alpha,cr,cg,cb);
                 depth=0;liq=0;continue;
               }
-              case FUME: { buf[i] = over(170, 235, 110, Math.min(life[i] / 90, 1) * 0.55, cr, cg, cb); depth = 0; liq = 0; continue; }
+              case FUME: { const fa = Math.min(life[i] / 90, 1); buf[i] = over(150, 235, 90, fa * (life[i] > 120 ? 0.7 : 0.55), cr, cg, cb); if (life[i] > 120) lbuf[i] = LB(rgb(26 * fa, 70 * fa, 14 * fa)); depth = 0; liq = 0; continue; }   // thick smoke glows
               case LAVA: {
                 const s = shade[i], w = 0.72 + 0.28 * Math.sin(s * 0.09 + fc * 0.05 + x * 0.12 + y * 0.07);
                 r = 255 * w; g = (55 + (s & 63)) * w * w; b = 12;
@@ -3536,6 +3878,7 @@ function ENGINE(env) {
                 depth++; liq = 0; continue;
               }
               case WATER: {
+                if (opts.smooth && sharp) { buf[i] = 0; liq++; depth++; continue; }   // drawn as smooth pools by the page
                 const d = Math.min(liq, 50) / 50, f = 1 - d * 0.62;
                 const sh = Math.sin(x * 0.22 + y * 0.13 + fc * 0.07) * 4 + ((shade[i] & 15) - 8) * 0.45;
                 r = (24 + sh * 0.4) * f; g = (125 + sh) * f; b = (188 + sh) * f + 10 * d;
@@ -3562,9 +3905,17 @@ function ENGINE(env) {
                       if (((x * 5 + (fc >> 1)) % 37) === 0) { r = g = b = 255; }
                     }
                   } else if (liq === 1) { r += 22; g += 26; b += 14; }
-                  const dark=cr>=0 && cr+cg+cb<150;
+                  const dark=cr>=0 && cr+cg+cb<150, pale=!falling && (cr<0 || cr+cg+cb>540);
                   if(dark){r*=.55;g*=.9;b=Math.min(255,b*1.18+24);}   // over black, a pale see-through blue reads as grey: lean it bluer
-                  const alpha=(falling ? (thin ? .26 : .22) : !side ? .21 : liq===0 ? (below===WATER ? .39 : .24) : .19+.32*d)*(dark ? 1.9 : 1);   // over the page a jet stays see-through; over black it needs body
+                  let alpha=(falling ? (thin ? .26 : .22) : !side ? .21 : liq===0 ? (below===WATER ? .39 : .24) : .19+.32*d)*(dark ? 1.9 : 1);   // over the page a jet stays see-through; over black it needs body
+                  if(pale){
+                    // standing water on a light page: a faint pale blue looked like smoke drifting over the text. Give it a real
+                    // blue, more body, and a darker line where it meets what holds it, so a puddle reads as a puddle
+                    r=r*.72; g=g*.93; b=Math.min(255,b*1.06+12);
+                    alpha=Math.max(alpha*1.8, liq===0 ? .58 : .46+.3*d);
+                    if(below!==WATER && below!==E && !gas[below]){ r*=.62; g*=.74; b*=.86; alpha=Math.min(.9,alpha+.2); }
+                    else if(!side && liq>0){ alpha*=.8; }
+                  }
                   const light=inR[(y>>2)*HW+(x>>2)];
                   buf[i]=over(r+70*light,g+30*light,b+12*light,alpha,cr,cg,cb);
                   liq++; depth++; continue;
@@ -3577,19 +3928,55 @@ function ENGINE(env) {
                 liq++; depth++; break;
               }
               case ACID: {
-                const d = Math.min(liq, 40) / 40, f = 1 - d * 0.5, sh = Math.sin(x * 0.4 + y * 0.3 + fc * 0.15) * 10;
-                r = (90 + sh) * f; g = (225 + sh) * f; b = 60 * f;
-                if (liq === 0) { r += 60; g += 30; b += 50; }
+                // murky toxic green that darkens with depth, a bright scummy surface, and bubbles that pop up through it
+                // (a flat neon slab before)
+                const d = Math.min(liq, 30) / 30, f = 1 - d * 0.55, sh = Math.sin(x * 0.4 + y * 0.3 + fc * 0.15) * 8, n = (shade[i] & 15) - 8;
+                r = (70 + sh + n) * f; g = (178 + sh + n * 2) * f; b = (44 + n) * f;
+                if (liq === 0) { r += 70; g += 60; b += 40; } else if (liq === 1) { r += 30; g += 30; b += 16; }
+                if (((x * 13 + y * 7 + (fc >> 2)) % 97) === 0) { r = 200; g = 255; b = 150; }   // a bubble
                 lbuf[i] = LB(rgb(20, 60, 10)); liq++; depth++; break;
               }
+              case MUD: {
+                if (opts.smooth && sharp) { buf[i] = 0; depth++; liq = 0; continue; }   // drawn as smooth heaps by the page
+                // wet earth: dark brown, glossy on top while it's wet, lighter and duller as it dries
+                const sh = (shade[i] & 15) - 8, wet = life[i] / 255, above = y > 0 ? grid[i - W] : E;
+                r = 92 - wet * 34 + sh; g = 66 - wet * 26 + sh * 0.8; b = 44 - wet * 16 + sh * 0.6;
+                if (above !== MUD && above !== WATER) { r += 18 + wet * 30; g += 14 + wet * 24; b += 10 + wet * 22; if (wet > 0.6 && ((x * 3 + (fc >> 2)) % 23) === 0) { r += 60; g += 55; b += 50; } }
+                depth++; liq = 0; break;
+              }
+              case DIRT: {
+                if (opts.smooth && sharp) { buf[i] = 0; depth++; liq = 0; continue; }
+                // dry earth: speckled browns, a little lighter on the top crust
+                const sh = shade[i], n = (sh & 15) - 8, above = y > 0 ? grid[i - W] : E;
+                r = 132 + n * 1.4; g = 98 + n * 1.1; b = 64 + n * 0.8;
+                if ((sh >> 4) === 0) { r -= 34; g -= 28; b -= 20; } else if ((sh >> 4) === 15) { r += 22; g += 18; b += 12; }
+                if (above !== DIRT && above !== MUD) { r += 14; g += 12; b += 8; }
+                depth++; liq = 0; break;
+              }
+              case GRAVEL: {
+                if (opts.smooth && sharp) { buf[i] = 0; depth++; liq = 0; continue; }
+                // loose stones: each grain its own grey or brown, lit on top and shadowed below
+                const sh = shade[i], k = sh >> 6, n = (sh & 15) - 8;
+                const base = k === 0 ? [128, 124, 118] : k === 1 ? [104, 100, 96] : k === 2 ? [146, 136, 120] : [84, 82, 80];
+                r = base[0] + n; g = base[1] + n; b = base[2] + n;
+                const above = y > 0 ? grid[i - W] : E, below = y + 1 < H ? grid[i + W] : STONE;
+                if (above !== GRAVEL) { r += 26; g += 26; b += 24; } else if (below !== GRAVEL) { r -= 22; g -= 22; b -= 20; }
+                if (((x + y * 3) & 3) === 0) { r -= 16; g -= 16; b -= 14; }
+                depth++; liq = 0; break;
+              }
               case SNOW: {
-                const s = shade[i];
-                r = 228 + (s & 15) - 8; g = 234 + (s & 15) - 8; b = 245;
+                // Havoc draws settled snow as smooth drifts on top (see smoothRuns): the cells only hold the shape
+                if (opts.smooth && sharp) { buf[i] = 0; depth++; liq = 0; continue; }
+                // bright crust on top, cool blue-grey further in and along the open sides, so a drift reads as a shape
+                // on a white page as well as a dark one
+                const s = shade[i], n = (s & 15) - 8;
                 const above = y > 0 ? grid[i - W] : E;
-                if (above !== SNOW) { r += 18; g += 16; b += 10; }
-                if (s > 250 && above !== SNOW) { r = g = b = 255; }
-                const a = 1 - Math.min(depth, 30) / 30 * 0.22;
-                r *= a; g *= a * 1.01; b *= a * 1.04;
+                const l = x > 0 ? grid[i - 1] : E, rr2 = x + 1 < W ? grid[i + 1] : E;
+                if (above !== SNOW) { r = 250 + (n >> 1); g = 252 + (n >> 1); b = 255; if (s > 246) r = g = b = 255; }
+                else { const d = Math.min(depth, 14) / 14; r = 236 - d * 40 + n; g = 242 - d * 30 + n; b = 252 - d * 10; }
+                if (above === SNOW && (l === E || rr2 === E)) { r -= 22; g -= 16; b -= 6; }
+                const below = y + 1 < H ? grid[i + W] : STONE;
+                if (below !== SNOW && above === SNOW) { r -= 18; g -= 12; b -= 4; }
                 depth++; liq = 0; break;
               }
               case ICE: {
@@ -3632,12 +4019,14 @@ function ENGINE(env) {
                 depth++; liq = 0; break;
               }
               case KELP: {   // Cadence: olive-green, a slow shimmer moving up the stalk like it's swaying
+                if (opts.smooth && sharp) { buf[i] = 0; depth++; liq = 0; continue; }   // the page draws it, over the water
                 const s = shade[i] & 15, sw = Math.sin((fc * 0.05) + y * 0.35 + x * 0.6) * 12;
                 if (shade[i] & 128) { r = 150 + s * 2 + sw; g = 88 + s + sw * 0.5; b = 52 + s; }   // the coppery weed of an old pool
                 else { r = 46 + s + sw * 0.4; g = 112 + s * 2 + sw; b = 62 + s; }
                 depth++; liq = 0; break;
               }
               case PAD: {   // lily pad: green, a darker vein, the odd pink flower
+                if (opts.smooth && sharp) { buf[i] = 0; depth++; liq = 0; continue; }
                 if (shade[i] === 255) { r = 238; g = 160; b = 196; }
                 else { const s = shade[i] & 15; r = 70 + s; g = 150 + s * 2; b = 78 + s; if ((shade[i] & 48) === 0) { r -= 14; g -= 22; b -= 12; } }
                 depth++; liq = 0; break;
@@ -3653,6 +4042,7 @@ function ENGINE(env) {
                 depth++; liq = 0; break;
               }
               default: {
+                if (m === SAND && !life[i] && opts.smooth && sharp) { buf[i] = 0; depth++; liq = 0; continue; }   // cool sand: a smooth heap drawn by the page
                 const s = shade[i] & 15;
                 r = PR[m*16+s]; g = PG[m*16+s]; b = PB[m*16+s];
                 if (m === SAND && life[i] > 60) {
@@ -3712,8 +4102,8 @@ function ENGINE(env) {
         buf[i] = g; lbuf[i] = LB(rgb((g & 255) * dim, ((g >> 8) & 255) * dim * 0.8, ((g >> 16) & 255) * dim * 0.4)); bodyGlow.push(i, g); markDrawn(x, y);
       }
     }
-    // Cadence: fish, three cells: a light head, the body, a darker tail
-    for (const f of fish) {
+    // Cadence: fish, three cells: a light head, the body, a darker tail (Havoc draws its own, bigger, over the water)
+    if (!(opts.smooth && sharp)) for (const f of fish) {
       const x = f.x | 0, y = f.y | 0; if (y < 0 || y >= H) continue;
       for (let k = 0; k < 3; k++) {
         const xx = x - f.dir * k; if (xx < 0 || xx >= W) continue;
@@ -3722,7 +4112,7 @@ function ENGINE(env) {
       }
     }
     // Cadence: frogs, 3x2 cells: a green body, darker legs, a light belly-front and an eye
-    for (const f of frogs) {
+    if (!(opts.smooth && sharp)) for (const f of frogs) {
       const x = f.x | 0, y = f.y | 0, d = f.dir;
       const px = [[0, 0, 1], [d, 0, 1], [-d, 0, 1], [0, -1, 2], [d, -1, 3], [-d, 1, 4], [d, 1, 4]];
       for (const [dx, dy, c] of px) {
@@ -3739,17 +4129,18 @@ function ENGINE(env) {
       if (p.kind === 9) { const i = y * W + x; buf[i] = rgb(p.col[0], p.col[1], p.col[2]); flying.push(i, buf[i]); markDrawn(x, y); continue; }
       if (p.kind === 7) { const i = y * W + x; buf[i] = rgba(p.col[0], p.col[1], p.col[2], 235 * Math.min(1, p.life / 25)); flying.push(i, buf[i]); markDrawn(x, y); continue; }
       if (p.kind === 8) {
-        const i = y * W + x, f = p.life / p.max, c = FIREC[Math.max(0, Math.min(63, (f * 58 + (R() - 0.5) * 10) | 0))];
+        const i = y * W + x, f = p.life / p.max, c = (p.tox ? TOXC : FIREC)[Math.max(0, Math.min(63, (f * 58 + (R() - 0.5) * 10) | 0))];
         for (const j of f > 0.45 && x + 1 < W ? [i, i + 1] : [i]) { buf[j] = (c & 0xffffff) | (Math.min(255, 110 + f * 220) << 24); lbuf[j] = LB(rgb((c & 255) * 0.5, ((c >> 8) & 255) * 0.36, ((c >> 16) & 255) * 0.15)); flying.push(j, buf[j]); }
         markDrawn(x, y); continue;
       }
+      if (p.kind === 3) { const i = y * W + x; buf[i] = rgb(170, 255, 90); lbuf[i] = LB(rgb(40, 110, 20)); flying.push(i, buf[i]); markDrawn(x, y); continue; }   // burning acid in flight
       if (p.kind === 6 && rigid) { const i = y * W + x; buf[i] = rgba(148, 201, 222, 82); lbuf[i] = 0; flying.push(i, buf[i]); markDrawn(x, y); continue; }   // spray: see-through, or a splash looks like static
       if (p.kind === 5 || p.kind === 6) { const i = y * W + x; buf[i] = rgb(p.col[0], p.col[1], p.col[2]); lbuf[i] = 0; markDrawn(x, y); continue; }   // a pixel in flight: its own colour, no glow
       const i = y * W + x, f = Math.max(0.15, p.life / p.max), tw = p.kind === 2 && R() < 0.15 ? 0.3 : 1;
       const c = rgb(p.col[0] * f * tw + 40 * f, p.col[1] * f * tw + 40 * f, p.col[2] * f * tw + 40 * f);
       buf[i] = c; lbuf[i] = LB(c); markDrawn(x, y);
       const lb = (y >> 2) * HW + (x >> 2), e = 0.0012 * f; spR[lb] += p.col[0] * e; spG[lb] += p.col[1] * e; spB[lb] += p.col[2] * e;
-      if (p.kind) { const tx = (p.x - p.vx) | 0, ty = (p.y - p.vy) | 0; if (tx >= 0 && tx < W && ty >= 0 && ty < H && grid[ty * W + tx] === E && !layer[ty * W + tx]) buf[ty * W + tx] = rgba(p.col[0], p.col[1], p.col[2], 140 * f); }
+      if (p.kind) { const tx = (p.x - p.vx) | 0, ty = (p.y - p.vy) | 0; if (tx >= 0 && tx < W && ty >= 0 && ty < H && grid[ty * W + tx] === E && (!layer[ty * W + tx] || onWall(ty * W + tx))) buf[ty * W + tx] = rgba(p.col[0], p.col[1], p.col[2], 140 * f); }
     }
     // pixel halos around lit bulbs
     for (const bl of bulbs) {
@@ -3797,21 +4188,25 @@ function ENGINE(env) {
     }
     bodySequence=0;simulationSteps=0;hissAfter=0;
     const old = msg.remap && grid ? { W, H, grid, life, shade, colR, colG, colB, pristine, owner } : null;
-    opts.materialAware = !!msg.materialAware; gen = msg.gen; W = msg.W; H = msg.H; N = W * H;
+    // smooth: the page draws snow, water and earth as shapes (not in the lab, which reads the cells)
+    opts.materialAware = !!msg.materialAware; opts.smooth = !!msg.smooth; gen = msg.gen; W = msg.W; H = msg.H; N = W * H;
     captured=new Set(msg.captured||[]);
     rigid = msg.rigid && opts.materialAware ? createRigidWorld() : null;
     grid = msg.grid; colR = msg.colR; colG = msg.colG; colB = msg.colB; owner = msg.owner; layer = msg.layer; boxOf = msg.boxOf;
-    boxCol = msg.boxCol; bodyBg = msg.bodyBg;
+    boxCol = msg.boxCol; bodyBg = msg.bodyBg; back = msg.back || null; hideGone = !!msg.hideGone;
     life = new Uint8Array(N); shade = new Uint8Array(N); stamp = new Uint8Array(N); pristine = new Uint8Array(N); fv = new Uint8Array(N); moisture = new Uint8Array(N); textureSource = opts.materialAware ? new Int32Array(N).fill(-1) : null;
-    for (let i = 0; i < N; i++) { shade[i] = (R() * 256) | 0; if (grid[i] === PAGE) { pristine[i] = 1; if(textureSource) textureSource[i]=i; } }
+    for (let i = 0; i < N; i++) { shade[i] = (R() * 256) | 0; if (grid[i] === PAGE) { pristine[i] = 1; if(textureSource) textureSource[i]=i; } else if (grid[i] === MUD) life[i] = 255; }
     buriedLayers=new Map(msg.buriedLayers||[]);exposedLayers=new Map();
     if (rigid) growFuel();
     initGrid = grid.slice();
     els = [null];
-    for (const e of msg.els) els.push({ cells: [], total: 0, lost: 0, divider:e.divider, glyph:e.glyph, children: e.children, thresh: e.thresh, isBox: e.isBox, structure:e.structure, anchor:e.anchor, material: e.material || 'legacy' });
+    for (const e of msg.els) els.push({ cells: [], total: 0, lost: 0, divider:e.divider, glyph:e.glyph, children: e.children, thresh: e.thresh, isBox: e.isBox, structure:e.structure, anchor:e.anchor, wall:!!e.wall, inWall:e.inWall||0, material: e.material || 'legacy' });
     for (let i = 0; i < N; i++) { const o = owner[i]; if (o && els[o]) els[o].cells.push(i); }
     for (let id = 1; id < els.length; id++) {const e=els[id];e.total=e.cells.length;e.supportY=e.cells.reduce((y,c)=>Math.max(y,(c/W)|0),-1);}
     boxGone = new Uint8Array(els.length + 1);
+    origOwner = owner.slice(); glyphEl = new Uint8Array(els.length + 1); for (let id = 1; id < els.length; id++) if (els[id]?.glyph) glyphEl[id] = 1;
+    wallBox = new Uint8Array(els.length + 1); inWall = new Uint16Array(els.length + 1); for (let id = 1; id < els.length; id++) { if (els[id]?.wall) wallBox[id] = 1; inWall[id] = els[id]?.inWall || 0; }
+    rimCell = new Uint8Array(N); for (let i = 0; i < N; i++) if (grid[i] === PAGE && layer[i] === 1 && wallBox[boxOf[i]]) rimCell[i] = 1;
     initFields();
     const HN = HW * HH;
     spR = new Float32Array(HN); spG = new Float32Array(HN); spB = new Float32Array(HN);
@@ -3820,7 +4215,7 @@ function ENGINE(env) {
     outR = new Float32Array(HN); outG = new Float32Array(HN); outB = new Float32Array(HN);
     depthA = new Int16Array(W); liqA = new Int16Array(W); depthB = new Int16Array(CH * W); liqB = new Int16Array(CH * W); rendered = new Uint8Array(CW * CH);
     mark = new Uint8Array(N); hole = new Uint8Array(N); burntAt = new Uint16Array(N);
-    parts = []; sprites = []; loose = []; shield = null; damp.clear(); wetCells = []; wetFresh = true; flash = 0; shake = 0;
+    parts = []; sprites = []; loose = []; crumbs = []; shield = null; damp.clear(); wetCells = []; wetFresh = true; flash = 0; shake = 0;
     if (old) remap(old, msg.map);
     else if (msg.saved) applySave(msg.saved);
     for (let id = 1; id < els.length; id++) {   // count what each piece has already lost
@@ -3832,8 +4227,8 @@ function ENGINE(env) {
     awake.fill(1); awakeNext.fill(1);
   }
   function remap(o, map) {
-    const LOOSE = new Uint8Array(32);
-    for (const m of [SNOW, WATER, ICE, SAND, GLASS, PLANT, ASH, OIL, STONE, WOOD, POWDER, ACID, LAVA, STEAM, SMOKE]) LOOSE[m] = 1;
+    const LOOSE = new Uint8Array(40);
+    for (const m of [SNOW, WATER, ICE, SAND, MUD, GRAVEL, DIRT, GLASS, PLANT, ASH, OIL, STONE, WOOD, POWDER, ACID, LAVA, STEAM, SMOKE]) LOOSE[m] = 1;
     if (map.same) {
       // same layout, only shifted sideways: carry everything over exactly, page damage included
       const mapX = x => x < map.oL ? Math.round(x * map.nL / Math.max(1, map.oL))
@@ -3967,7 +4362,39 @@ function ENGINE(env) {
         }
       }
     }
-    const out = { t: 'frame', sink:rigid?.sink, detached:rigid?els.flatMap((e,i)=>!e&&i?[i]:[]):undefined, exposedLayers:Array.from(exposedLayers).filter(([i,id])=>grid[i]===PAGE&&owner[i]===id), textureEmpty, textureScorch, textureSettled, textureFragments, textureDamage, fray: rigid ? fray.splice(0) : undefined, underWater: rigid ? underWater.splice(0) : undefined, wet: rigid && wetFresh ? (wetFresh = false, wetCells) : undefined, flying: rigid ? bodyGlow.concat(flying) : undefined, gen, quiet: aw === 0 && !parts.length && !sprites.length && !bulbs.length, bufs: b, flash: opts.reduced ? Math.min(flash, 0.25) : flash, shake: opts.reduced ? 0 : shake, wind, events, fire: fireCount, lightsBottom, W, H, snowLights: opts.snowing ? bulbs.map(b => [b.cx, b.cy, b.col, b.br]) : [] };
+    // snow, water and loose earth, as vertical runs per column ([material, x, top, bottom] …), for the page to draw as
+    // smooth shapes (drifts, pools, heaps). Hot sand (glowing) stays as cells.
+    let smoothRuns, lifeOut;
+    if (opts.smooth && opts.sharp) {
+      const runs = [], pads = [];
+      // a run with nothing under it is still falling: sent with +64, the page draws it as loose bits, not as part of a heap
+      // weed and lily pads are part of the water they grow in: the pool is drawn whole and they are drawn on top of it
+      const asM = v => v === KELP || v === PAD ? WATER : v;
+      for (let x = 0; x < W && runs.length < 120000; x++) { let y = 0; while (y < H) { const i = y * W + x, m = asM(grid[i]); if (grid[i] === PAD) pads.push(x, y, shade[i] === 255 ? 1 : 0); if (!SMOOTH[m] || (m === SAND && life[i])) { y++; continue; } let y0 = y; const same = yy => { if (yy >= H) return false; const v = grid[yy * W + x]; if (v === PAD) { pads.push(x, yy, shade[yy * W + x] === 255 ? 1 : 0); } return asM(v) === m && !(m === SAND && life[yy * W + x]); };
+          // a hole of a cell or two inside a heap doesn't split it: the column above it was drawn as falling dots, a pale streak
+          for (;;) { while (same(y)) y++; if (y + 2 < H && !SMOOTH[grid[y * W + x]] && (same(y + 1) || (!SMOOTH[grid[(y + 1) * W + x]] && same(y + 2))) && (grid[y * W + x] === E || gas[grid[y * W + x]])) { y += same(y + 1) ? 1 : 2; continue; } break; }
+          // a small pocket of air right under something solid (under a letter, below a ledge) is drawn as part of the heap
+          // under it: snow can't fall in there, and the empty wedges looked like dark teeth under every line of text
+          const sits = y >= H || !(grid[y * W + x] === E || gas[grid[y * W + x]]);
+          if (sits && y0 > 0 && grid[(y0 - 1) * W + x] === E) { let k = y0 - 1; while (k > 0 && y0 - k < 16 && grid[k * W + x] === E) k--; const t = grid[k * W + x];
+            // only a pocket closed in at the sides too (snow or something solid at that height either side): an open
+            // slope under a ledge stays open
+            const hy = (k + y0) >> 1, side = d => { for (let q = 1; q <= 12; q++) { const xx = x + d * q; if (xx < 0 || xx >= W) return true; const v = grid[hy * W + xx]; if (v !== E) return !gas[v] && !fluid[v]; } return false; };
+            if (k < y0 - 1 && t !== E && !SMOOTH[t] && !gas[t] && !fluid[t] && side(-1) && side(1)) y0 = k + 1; }
+          const below = y < H ? grid[y * W + x] : STONE; runs.push(below === E || gas[below] ? m | 64 : m, x, y0, y - 1); } }
+      smoothRuns = Int16Array.from(runs);
+      // the pond's life, for the page to draw over the water (drawn into cells under it, fish were faint dashes)
+      if (fish.length || frogs.length || kelp.length || pads.length) {
+        const pd = [...new Set(Array.from({ length: pads.length / 3 }, (_, k) => pads[k * 3] + ',' + pads[k * 3 + 1] + ',' + pads[k * 3 + 2]))].flatMap(v => v.split(',').map(Number));
+        lifeOut = {
+          fish: fish.flatMap(f => [f.x, f.y, f.dir, FISH_COLS.indexOf(f.col), f.jump ? 1 : grid[(f.y | 0) * W + (f.x | 0)] !== WATER ? 2 : 0, f.sp]),
+          frogs: frogs.flatMap(f => [f.x, f.y, f.dir, f.hop ? 1 : 0]),
+          kelp: kelp.flatMap(k => [k.x, k.y, k.h, k.x2 ?? k.x, k.kind]),
+          pads: pd,
+        };
+      }
+    }
+    const out = { holes: sinks.length ? sinks.map(h => ({ x: h.x, y: h.y, r: h.r, ate: h.ate, diet: h.diet ? h.diet.slice() : [] })) : undefined, smoothRuns, pond: lifeOut, t: 'frame', sink:rigid?.sink, detached:rigid?els.flatMap((e,i)=>!e&&i?[i]:[]):undefined, exposedLayers:Array.from(exposedLayers).filter(([i,id])=>grid[i]===PAGE&&owner[i]===id), textureEmpty, textureScorch, textureSettled, textureFragments, textureDamage, fray: rigid ? fray.splice(0) : undefined, underWater: rigid ? underWater.splice(0) : undefined, wet: rigid && wetFresh ? (wetFresh = false, wetCells) : undefined, flying: rigid ? bodyGlow.concat(flying) : undefined, gen, quiet: aw === 0 && !parts.length && !sprites.length && !bulbs.length, bufs: b, flash: opts.reduced ? Math.min(flash, 0.25) : flash, shake: opts.reduced ? 0 : shake, wind, events, fire: fireCount, lightsBottom, W, H, snowLights: opts.snowing ? bulbs.map(b => [b.cx, b.cy, b.col, b.br]) : [] };
     env.post(out, [...(textureDamage?[textureDamage.buffer]:[]),b.buf, b.lbuf, b.ov, b.heat, b.solid, ...(b.material ? [b.material] : [])]);
     flash *= 0.7; shake *= 0.85;
   }
