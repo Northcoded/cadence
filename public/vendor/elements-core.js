@@ -439,7 +439,21 @@ function ENGINE(env) {
       else if (reach && grid[j]===EMBER && edge[j]) quench(j,reach-1);
     }
   }
+  // Fire needs air. An ember walled in by paper or char with water a cell or two away was still glowing at the bottom of a
+  // flooded page (2026-12-23): water close by and no open air beside it puts it out.
+  function drowned(x, y) {
+    if (!opts.materialAware || ((x * 7 + y * 13 + simulationSteps) & 7)) return false;   // looked at every eighth step: a burning page has thousands of embers
+    let air = false, wet = 0;
+    for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
+      const nx = x + dx, ny = y + dy; if (nx < 0 || nx >= W || ny < 0 || ny >= H) continue;
+      const t = grid[ny * W + nx], near = dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1;
+      if (t === WATER) { if (dx * dx + dy * dy <= 4) return true; wet++; }
+      else if (near && (t === E || gas[t])) air = true;
+    }
+    return !air && wet >= 3;
+  }
   function burnEdge(i, x, y) {
+    if (drowned(x, y)) { quench(i); return; }
     if (rigid) for (const j of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i - W, i + W]) {
       if (j >= 0 && j < N && grid[j] === PAGE && moisture[j] > 90) {   // the paper beside it is soaked: out, with a hiss of steam
         edge[i] = 0; hole[i] = 1; setI(i, PIXEL, rr(170, 215)); colR[i] = 70; colG[i] = 62; colB[i] = 56;
@@ -1106,7 +1120,7 @@ function ENGINE(env) {
               if (t > 100 && opts.materialAware) { heatTo(x, y, 70, 0.22); if (R() < 0.012) { set(x, y, STEAM, rr(120, 220)); break; } }
               else if (t > 100 && R() < 0.06) { set(x, y, STEAM, rr(120, 220)); heatTo(x, y, t - 60, 0.2); break; }
               if (t > 30) heatTo(x, y, 20, 0.004);
-              if (t < -3 && R() < 0.01) { const j = randN(x, y); if (j >= 0 && (grid[j] === ICE || grid[j] === SNOW)) { set(x, y, ICE); break; } }
+              if (t < -3 && R() < 0.01) { const j = randN(x, y); if (j >= 0 && (grid[j] === ICE || (grid[j] === SNOW && !opts.materialAware))) { set(x, y, ICE); break; } }   // Havoc: water running into a drift melts it rather than freezing into a hanging slab of ice (2026-12-23 recording)
               if (!rigid?.sealed && y > 0 && grid[i - W] === E && R() < 0.0004) { grid[i] = E; break; }
               if (opts.snowing && y > 0 && y < H - 1 && grid[i + W] === E && R() < 0.15 && hangsFromLights(x, y)) { set(x, y, ICE); break; }
               // Interior cells still exchange heat and change phase. No
@@ -1147,6 +1161,9 @@ function ENGINE(env) {
                 // snow sitting in water goes slushy and melts (slowly), so a drift in a puddle doesn't float about as confetti
                 if (t === WATER && R() < (opts.materialAware ? 0.05 : 0.004)) { set(x, y, WATER, 3); break; }
               }
+              // Havoc: snow piled on a pool sinks into it as slush and melts there, so a drift doesn't stand on the water like a
+              // mountain (2026-12-23)
+              if (opts.materialAware && y + 1 < H && grid[i + W] === WATER) { if (R() < 0.12) { set(x, y, WATER, 3); break; } if (R() < 0.35) { swap(i, i + W); break; } }
               { const t = tAt(x, y); if (t > 2 && R() < (t - 2) * 0.0004) { set(x, y, WATER); break; } }
               if (!opts.materialAware && y > 2 && grid[i - W] === SNOW && grid[i - 2 * W] === SNOW && grid[i - 3 * W] === SNOW && R() < 0.00025) { set(x, y, ICE); break; }   // Havoc draws snow as smooth drifts: ice specks inside them looked like stubble
               // a pillar with open air three cells down beside it always slides, whatever the dice say: a tall column of
@@ -1251,6 +1268,7 @@ function ENGINE(env) {
             }
             case EMBER: {
               if (rigid && edge[i]) { burnEdge(i, x, y); break; }
+              if (drowned(x, y)) { set(x, y, R() < 0.5 ? ASH : E); if (R() < 0.3 && y > 0 && grid[i - W] === E) set(x, y - 1, STEAM, rr(40, 90)); hiss(); break; }
               fireCount++;
               if (life[i] <= 1) { if (R() < 0.3) set(x, y, ASH); else grid[i] = E; break; }
               life[i]--;
@@ -4371,8 +4389,11 @@ function ENGINE(env) {
       // weed and lily pads are part of the water they grow in: the pool is drawn whole and they are drawn on top of it
       const asM = v => v === KELP || v === PAD ? WATER : v;
       for (let x = 0; x < W && runs.length < 120000; x++) { let y = 0; while (y < H) { const i = y * W + x, m = asM(grid[i]); if (grid[i] === PAD) pads.push(x, y, shade[i] === 255 ? 1 : 0); if (!SMOOTH[m] || (m === SAND && life[i])) { y++; continue; } let y0 = y; const same = yy => { if (yy >= H) return false; const v = grid[yy * W + x]; if (v === PAD) { pads.push(x, yy, shade[yy * W + x] === 255 ? 1 : 0); } return asM(v) === m && !(m === SAND && life[yy * W + x]); };
+          // ...but only a hole closed in at both sides: in a falling cloud of snow the gaps between flakes are open air, and
+          // merging them joined a whole column of flakes onto the heap below as one solid white bar
+          const shut = yy => { const a = x > 0 ? grid[yy * W + x - 1] : STONE, b = x + 1 < W ? grid[yy * W + x + 1] : STONE; return a !== E && !gas[a] && b !== E && !gas[b]; };
           // a hole of a cell or two inside a heap doesn't split it: the column above it was drawn as falling dots, a pale streak
-          for (;;) { while (same(y)) y++; if (y + 2 < H && !SMOOTH[grid[y * W + x]] && (same(y + 1) || (!SMOOTH[grid[(y + 1) * W + x]] && same(y + 2))) && (grid[y * W + x] === E || gas[grid[y * W + x]])) { y += same(y + 1) ? 1 : 2; continue; } break; }
+          for (;;) { while (same(y)) y++; if (y + 2 < H && !SMOOTH[grid[y * W + x]] && (same(y + 1) || (!SMOOTH[grid[(y + 1) * W + x]] && same(y + 2))) && (grid[y * W + x] === E || gas[grid[y * W + x]]) && shut(y)) { y += same(y + 1) ? 1 : 2; continue; } break; }
           // a small pocket of air right under something solid (under a letter, below a ledge) is drawn as part of the heap
           // under it: snow can't fall in there, and the empty wedges looked like dark teeth under every line of text
           const sits = y >= H || !(grid[y * W + x] === E || gas[grid[y * W + x]]);
@@ -4381,7 +4402,12 @@ function ENGINE(env) {
             // slope under a ledge stays open
             const hy = (k + y0) >> 1, side = d => { for (let q = 1; q <= 12; q++) { const xx = x + d * q; if (xx < 0 || xx >= W) return true; const v = grid[hy * W + xx]; if (v !== E) return !gas[v] && !fluid[v]; } return false; };
             if (k < y0 - 1 && t !== E && !SMOOTH[t] && !gas[t] && !fluid[t] && side(-1) && side(1)) y0 = k + 1; }
-          const below = y < H ? grid[y * W + x] : STONE; runs.push(below === E || gas[below] ? m | 64 : m, x, y0, y - 1); } }
+          const below = y < H ? grid[y * W + x] : STONE;
+          // water draining out of the bottom of a pool (through a burnt hole) still has air under it, but it is part of the
+          // pool: drawn as a falling stream, every draining column was a pale streak down the water. Only a column with no
+          // water beside it is really falling
+          const mid = ((y0 + y - 1) >> 1) * W, beside = y - 1 - y0 >= 3 && ((x > 0 && asM(grid[mid + x - 1]) === m) || (x + 1 < W && asM(grid[mid + x + 1]) === m));
+          runs.push((below === E || gas[below]) && !beside ? m | 64 : m, x, y0, y - 1); } }
       smoothRuns = Int16Array.from(runs);
       // the pond's life, for the page to draw over the water (drawn into cells under it, fish were faint dashes)
       if (fish.length || frogs.length || kelp.length || pads.length) {
