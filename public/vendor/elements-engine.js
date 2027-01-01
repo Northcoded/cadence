@@ -283,20 +283,21 @@
     const statsWaiters = [], countWaiters = new Map(); let countId = 0;
 
     /* ---------------- the engine: a worker, or on the page ---------------- */
-    /* Sleeping (2026-11-18, ambient layer only): with nothing falling, burning or lit and nothing waiting to be sent, the
+    /* A paused playground sleeps after its last reply. In the ambient layer, with
+       nothing falling, burning or lit and nothing waiting to be sent, the
        loop stops asking for frames after about half a second, instead of running at 60 frames a second forever (that
        kept a quarter of a CPU core busy on an idle page). Anything that could need a frame wakes it: something asked of
        the world (spawn, heat, snow, rain, lights…), the page changing or scrolling, the engine's reply, the tab coming back. */
     const q = (...items) => { inputQ.push(...items); wake(); };
     function wake() {
-      if (!AMBIENT || !sleeping || !api.active) return;
+      if (!sleeping || !api.active) return;
       sleeping = false; idleFrames = performance.now(); lastT = idleFrames;
       raf = requestAnimationFrame(loop);
     }
     function startEngine() {
       return new Promise(resolve => {
         const onPage = () => {
-          const go = () => { let handler = null; window.ElementsENGINE({ post: m => setTimeout(() => onEngine(m)), on: fn => { handler = fn; } }); port = { post: m => setTimeout(() => handler && handler(m)), worker: false, kill() {} }; resolve(); };
+          const go = () => { if (!api.active) return resolve(); let handler = null; window.ElementsENGINE({ post: m => setTimeout(() => onEngine(m)), on: fn => { handler = fn; } }); port = { post: m => setTimeout(() => handler && handler(m)), worker: false, kill() {} }; resolve(); };
           if (window.ElementsENGINE) return go();
           const s = document.createElement('script'); s.src = CORE; s.onload = go; s.onerror = () => resolve(); document.head.appendChild(s);
         };
@@ -305,7 +306,7 @@
           // any first message means the worker is running (a stats probe before init answers with an error, which is fine)
           wk.onmessage = e => { if (!ok) { ok = true; clearTimeout(probe); resolve(); if (e.data && e.data.t === 'error') return; } onEngine(e.data); };
           wk.onerror = e => { if (!ok) { clearTimeout(probe); wk.terminate(); onPage(); } else console.error('Elements engine:', e.message); };
-          port = { post: (m, t) => wk.postMessage(m, t || []), worker: true, kill() { wk.terminate(); } };
+          port = { post: (m, t) => wk.postMessage(m, t || []), worker: true, kill() { clearTimeout(probe); wk.terminate(); resolve(); } };
           const probe = setTimeout(() => { if (!ok) { wk.terminate(); onPage(); } }, 3000);   // never answered: run on the page
           wk.postMessage({ t: 'stats' });
         } catch (err) { onPage(); }
@@ -324,7 +325,28 @@
         port.post({ t: 'holo', rgb: rgb.buffer, size: S2 }, [rgb.buffer]);
       } catch {}
     }
-    const setOpt = (key, value) => { S[key] = value; if (port) port.post({ t: 'opt', key, value }); wake(); };
+    let needsFrame = false, stepsRequested = 0;
+    function invalidate() { needsFrame = true; wake(); }
+    function setOpt(key, value) {
+      if (S[key] === value) return;
+      S[key] = value;
+      if (port) port.post({ t: 'opt', key, value });
+      if (key === 'paused') {
+        // Time spent paused must never become catch-up steps.
+        lastSent = simDebt = 0;
+        if (cv && !AMBIENT) cv.style.cursor = value ? 'crosshair' : '';
+        if (value) {
+          down = false;
+          arsenal?.release();
+          if (host) host.style.transform = '';
+        }
+        else stepsRequested = 0;
+        if (hud) syncHud();
+        dispatchEvent(new CustomEvent('elements:pause', { detail: { world: api, paused: value } }));
+        wake();
+      } else if (key !== 'tilt') invalidate();
+      else if (!S.paused) wake();
+    }
 
     /* ---------------- read the screen into cells (havoc), or an empty world (ambient) ---------------- */
     // computed colours come as rgb()/rgba() or, from color-mix(), as color(srgb r g b / a) with 0–1 channels
@@ -791,10 +813,16 @@
     function pageAt(x, y, half) {
       if (!cfg.rigid || !textureAtlas || !pageBack) return null;
       const q = Math.min(1.5, DPR), unit = CELL * DPR, c = document.createElement('canvas'); c.width = c.height = Math.round(half * 2 * q);
-      const g = c.getContext('2d'), x0 = x - half, y0 = y - half; g.scale(q, q); g.translate(-x0, -y0); g.drawImage(pageBack, 0, 0, W * CELL, H * CELL);
+      const g = c.getContext('2d');
+      g.scale(q,q); g.translate(half-x,half-y);
+      g.save(); g.translate(view.x,view.y); g.scale(view.sx,view.sy);
+      const x0=gridX(x-half)*CELL, y0=gridY(y-half)*CELL;
+      half/=Math.min(view.sx,view.sy);
+      g.drawImage(pageBack, 0, 0, W * CELL, H * CELL);
       for (const t of textureAtlas) { if (detachedIds.has(t.id)) continue; const l = t.x * CELL, u = t.y * CELL, w = t.canvas.width / DPR, h = t.canvas.height / DPR; if (l + w > x0 && l < x0 + half * 2 && u + h > y0 && u < y0 + half * 2) g.drawImage(t.canvas, l, u, w, h); }
       const dmg = lastFrame?.textureDamage;
       if (dmg) { const a = Math.max(0, Math.floor(x0 / CELL)), b = Math.min(W, Math.ceil((x0 + half * 2) / CELL)), e = Math.min(H, Math.ceil((y0 + half * 2) / CELL)); g.fillStyle = `rgb(${textureBackdrop.join(',')})`; g.beginPath(); for (let j = Math.max(0, Math.floor(y0 / CELL)); j < e; j++) for (let i = a, from = -1; i <= b; i++) { const gone = i < b && dmg[j * W + i] === 1; if (gone && from < 0) from = i; else if (!gone && from >= 0) { g.rect(from * CELL, j * CELL, (i - from) * CELL, CELL); from = -1; } } g.fill(); }
+      g.restore();
       try { redraw?.(); for (const m of [cv, textureCanvas]) if (m) { const r = m.getBoundingClientRect(); if (r.width) g.drawImage(m, r.left, r.top, r.width, r.height); } } catch {}
       return c;
     }
@@ -810,7 +838,7 @@
       lay = { W: L.W, H: L.H };
       W = L.W; H = L.H; HW = Math.ceil(W / 4); HH = Math.ceil(H / 4);
       // every option first, so the lights are built the way this world wants them
-      for (const [k, v] of Object.entries({ snowing: S.snowing, storm: S.storm, heatView: S.heatView, sharp: S.sharp, paused: S.paused, snowEverywhere: S.snowEverywhere, lightMode: S.lightMode, windBase: S.windBase, reduced, lights: S.lights, palette: S.palette, compact: S.compact, rain: S.rain, floor: S.floor })) port.post({ t: 'opt', key: k, value: v });
+      for (const [k, v] of Object.entries({ snowing: S.snowing, storm: S.storm, heatView: S.heatView, sharp: S.sharp, paused: S.paused, intensity: S.intensity ?? .6, snowEverywhere: S.snowEverywhere, lightMode: S.lightMode, windBase: S.windBase, reduced, lights: S.lights, palette: S.palette, compact: S.compact, rain: S.rain, floor: S.floor })) port.post({ t: 'opt', key: k, value: v });
       port.post(msg, [L.grid.buffer, L.colR.buffer, L.colG.buffer, L.colB.buffer, L.owner.buffer, L.layer.buffer, L.boxOf.buffer]);
       holoSheet();
       allocBufs(); sizeCanvas(); busy = false; ready = true; lastFrame = null;
@@ -1020,7 +1048,9 @@
     }
     function drawTextureFragments(frame){
       for(let k=0;k<(frame.fray?.length||0);k+=2)if(!fray.has(frame.fray[k]) || frame.fray[k+1]>=6)fray.set(frame.fray[k],frame.fray[k+1]);
+      const prior = detachedIds.size;
       for(const id of frame.detached||[])detachedIds.add(id);
+      if (backing && prior!==detachedIds.size) paintBacking();
       if(!textureCanvas||!textureMask||!textureAtlas)return;
       const g=textureCanvas.getContext('2d'), mask=textureMask.getContext('2d'), unit=CELL*DPR;
       g.clearRect(0,0,textureCanvas.width,textureCanvas.height);
@@ -1228,11 +1258,13 @@
       api.textureStats={overlapCells:textureUnder?.size||0,revealedCells:revealed,emptyCells:frame.textureEmpty?.length||0,captures:textureAtlas.length,fragmentCells:count,maskWidth:textureMask.width,maskHeight:textureMask.height};
     }
     function onEngine(msg) {
+      if (!api.active) return;
       if (msg.t === 'frame') {
         if (msg.stale || msg.gen !== gen) { if (msg.gen === gen && msg.bufs) bufs = msg.bufs; busy = false; return; }
         bufs = msg.bufs; busy = false;
         solidCopy.set(new Uint8Array(bufs.solid));
         comp.upload(bufs, S.heatView);
+        arsenal?.light(bufs.lbuf);
         lastFrame = msg; pending = true; lightsBottom = msg.lightsBottom; engineWind = msg.wind; wake();
         if (!idleNow && !sleeping && !wasHidden && !S.paused && !S.labFrameInterval && api.active) requestFrame(performance.now(), false, 16);
         for (const ev of msg.events) Sound.event(ev);
@@ -1274,7 +1306,7 @@
         f.x += f.vx * dt; f.y += f.vy * dt;
         // a mid-depth flake that touches something solid becomes snow in the grid
         if (!f.far && !f.near && f.vy > 0 && W) {
-          const cx = Math.floor(f.x / CELL), cy = Math.floor(f.y / CELL);
+          const cx = Math.floor(gridX(f.x)), cy = Math.floor(gridY(f.y));
           if (cx >= 0 && cx < W && cy >= 1 && cy < H) {
             const v = solidCopy[cy * W + cx];
             // only a top surface catches it: with something solid just above (a full-width header, the inside of a
@@ -1340,7 +1372,7 @@
       if(lastFrame?.sink){
         const {x,y,life}=lastFrame.sink;
         const radius=5*CELL*Math.min(1,life/12);
-        ax.beginPath();ax.arc((x+.5)*CELL,(y+.5)*CELL,radius,0,2*Math.PI);
+        ax.beginPath();ax.arc(screenX(x+.5),screenY(y+.5),radius*view.sx,0,2*Math.PI);
         ax.fillStyle='#060709';ax.fill();
         ax.strokeStyle='rgba(220,213,190,.45)';ax.stroke();
       }
@@ -1368,17 +1400,36 @@
        little screen shake and a proper bang; hold the button for automatic fire. The black hole gets a dark halo, a glowing
        accretion disc spiralling in, light streaks stretched into it, a photon ring, and a collapse with a flash when it ends. */
     let arsenal=null;
+    // The pistol (2026-12-31, with the user) is a 3D model drawn by havoc-gun.mjs, with the wheel's Three.js. It loads the first
+    // time Shoot is in hand, needs a graphics card like the wheel does, and the flat drawing below stands in without one.
+    let gun3=null,gunP=null;
+    const loadGun=()=>gunP||(gunP=softwareGL()?Promise.resolve(null):Promise.all([import(new URL('havoc-gun.mjs',here).href),import(new URL('well-ink.mjs',here).href).then(m=>m.ready)]).then(([m])=>{gun3=m.createGun({lost:()=>{gun3=null;}});gun3.warm();gun3.sounds=m.makeGunSounds(()=>Sound.on&&Sound.ctx?{ctx:Sound.ctx,out:Sound.master}:null);return gun3;}).catch(e=>{console.warn('Havoc: the 3D pistol is not available here, using the flat one.',e?.message||e);return gun3=null;}).finally(()=>{gunP.done=true;}));
+    // What's glowing near it: the strongest patches of the engine's own light map (fire, lava, embers, lightning)
+    let lightTurn=0;
+    function gunLights(buf){
+      const px32=new Uint32Array(buf),NX=7,NY=5,at=Array.from({length:NX*NY},()=>[0,0,0,0,0,0]);
+      for(let y=2;y<H;y+=5)for(let x=(y*3)%5;x<W;x+=5){const v=px32[y*W+x],cr=v&255,cg=v>>8&255,cb=v>>16&255,k=cr+cg+cb;if(k<90)continue;const b=at[(y*NY/H|0)*NX+(x*NX/W|0)];b[0]+=k;b[1]+=x*k;b[2]+=y*k;b[3]+=cr;b[4]+=cg;b[5]+=cb;}
+      return at.filter(b=>b[0]>240).map(([k,x,y,cr,cg,cb])=>{const top=Math.max(cr,cg,cb)||1;return {x:screenX(x/k+.5),y:screenY(y/k+.5),z:540,color:[cr/top,cg/top,cb/top],power:Math.min(2.4,.35+k/3200)};});
+    }
     function makeArsenal(){
       const c=document.createElement('canvas');c.className='arsenal';Object.assign(c.style,{position:'fixed',inset:'0',width:'100vw',height:'100vh',pointerEvents:'none'});
-      const g=c.getContext('2d');let mx=innerWidth*.5,my=innerHeight*.5,rx=null,ry=null,move=0,focus=1,spin=0,wasOn=false,bloom=0,rec=0,shake=0,flash=0,flashAt=[0,0],gunA=null,autoT=0,held=false,lastShot=0,seen=false;
+      const g=c.getContext('2d'),rc=document.createElement('canvas'),rg=rc.getContext('2d');rc.className='reticle3';Object.assign(rc.style,{position:'fixed',left:'0',top:'0',width:'280px',height:'280px',margin:'-140px 0 0 -140px',pointerEvents:'none',display:'none'});let mx=innerWidth*.5,my=innerHeight*.5,asked=0,rx=null,ry=null,move=0,focus=1,spin=0,wasOn=false,bloom=0,rec=0,shake=0,flash=0,flashAt=[0,0],gunA=null,autoT=0,held=false,lastShot=0,seen=false;
       const fx=[],casings=[];let hole=null,holeParts=[],collapse=null;
       const size=()=>{const w=Math.round(innerWidth*DPR),h=Math.round(innerHeight*DPR);if(c.width!==w||c.height!==h){c.width=w;c.height=h;}};
       // the page's solid cells (the same map snowflakes land on): sparks, chips and casings hit what's there
-      const solidAt=(x,y)=>{const cx=x/CELL|0,cy=y/CELL|0;if(cx<0||cy<0||cx>=W||cy>=H)return false;const v=solidCopy[cy*W+cx];return !!v&&v!==3;};
+      const solidAt=(x,y)=>{const cx=Math.floor(gridX(x)),cy=Math.floor(gridY(y));if(cx<0||cy<0||cx>=W||cy>=H)return false;const v=solidCopy[cy*W+cx];return !!v&&v!==3;};
       let lock=0;
       const gunOn=()=>S.worldTool?.[0]==='shoot'&&cfg.materialAware&&!AMBIENT;
+      // the 3D pistol, once it's here; the flat one only when it can't be had (or is very slow to arrive)
+      const deep=()=>gun3&&gun3.showing?gun3:null;
+      function raise(on){
+        if(on&&!gun3&&!gunP){asked=performance.now();loadGun();}
+        if(!gun3||gun3.on===on)return;
+        if(on){if(gun3.el.parentNode!==root){c.after(gun3.el,rc);}focus=1;gun3.aim(mx,my);setTimeout(()=>{if(gun3?.on&&api.active&&!S.paused)gun3.sounds.rack();},330);}
+        gun3.show(on);
+      }
       const GS=Math.max(.8,Math.min(1.3,innerWidth/1300)),anchor=()=>[innerWidth-150*GS,innerHeight-50*GS];
-      const muzzle=()=>{const [x0,y0]=anchor(),a=gunA??-2.3,k=-rec;const lx=(238+k)*GS,ly=-18*GS;return [x0+Math.cos(a)*lx-Math.sin(a)*ly,y0+Math.sin(a)*lx+Math.cos(a)*ly];};
+      const muzzle=()=>{if(deep())return gun3.muzzle();const [x0,y0]=anchor(),a=gunA??-2.3,k=-rec;const lx=(238+k)*GS,ly=-18*GS;return [x0+Math.cos(a)*lx-Math.sin(a)*ly,y0+Math.sin(a)*lx+Math.cos(a)*ly];};
       function shot(x,y){
         const now=performance.now();lastShot=now;
         const sp=(4+bloom*30),an=Math.random()*6.283,rr=Math.random()*sp,hx=x+Math.cos(an)*rr,hy=y+Math.sin(an)*rr;
@@ -1390,9 +1441,24 @@
         fx.push({k:'dust',x:hx,y:hy,t:now,life:420,r:6+Math.random()*4});
         for(let n=0;n<12;n++){const a=-Math.PI/2+(Math.random()-.5)*2.6,v=2+Math.random()*5;fx.push({k:'spark',x:hx,y:hy,vx:Math.cos(a)*v,vy:Math.sin(a)*v,t:now,life:220+Math.random()*260});}
         for(let n=0;n<6;n++){const a=-Math.PI/2+(Math.random()-.5)*2.2,v=1.5+Math.random()*3.5;fx.push({k:'chip',x:hx,y:hy,vx:Math.cos(a)*v,vy:Math.sin(a)*v,t:now,life:2600,s:1.5+Math.random()*2.5,spin:Math.random()*6});}
-        {const [x0,y0]=anchor(),a=gunA??-2.3,lx=(40-rec)*GS,ly=-26*GS;casings.push({x:x0+Math.cos(a)*lx-Math.sin(a)*ly,y:y0+Math.sin(a)*lx+Math.cos(a)*ly,vx:3+Math.random()*2.5,vy:-6-Math.random()*3,r:Math.random()*6,vr:(Math.random()-.5)*.8});}
+        if(deep()){const [x,y]=gun3.port();casings.push({x,y,free:true,vx:2.2+Math.random()*2.6,vy:-7-Math.random()*3,r:Math.random()*6,vr:(Math.random()-.5)*.9});}else{const [x0,y0]=anchor(),a=gunA??-2.3,lx=(40-rec)*GS,ly=-26*GS;casings.push({x:x0+Math.cos(a)*lx-Math.sin(a)*ly,y:y0+Math.sin(a)*lx+Math.cos(a)*ly,vx:3+Math.random()*2.5,vy:-6-Math.random()*3,r:Math.random()*6,vr:(Math.random()-.5)*.8});}
         if(casings.length>30)casings.shift();
-        Sound.event(['gun']);
+        if(deep()){gun3.fire();gun3.sounds.shot();}else Sound.event(['gun']);
+      }
+      // the reticle: red neon brackets that trail the pointer on a spring, spread when it moves or fires, and close in
+      // on the target when it settles; an outer ring of dashes turns slowly, faster while firing
+      function reticle(g,k){
+        if(seen){if(rx==null){rx=mx;ry=my;}const ox=rx,oy=ry;rx+=(mx-rx)*Math.min(1,.38*k);ry+=(my-ry)*Math.min(1,.38*k);
+          const sp=Math.hypot(rx-ox,ry-oy);move+=(Math.min(1,sp/14)-move)*.25;focus=Math.max(0,focus-.03*k);spin+=(.004+bloom*.05)*k;
+          lock+=((solidAt(rx,ry)?1:0)-lock)*.2;   // over something solid it tightens and burns brighter: locked on
+          const gp=6-lock*2+bloom*30+move*16+focus*30,L=9+lock*2,red=lock>.5?'#ff4258':'#ff2d43';g.save();if(g===rg){const d=Math.min(2,DPR);if(rc.width!==280*d)rc.width=rc.height=280*d;rc.style.display='';rc.style.transform=`translate(${rx.toFixed(1)}px,${ry.toFixed(1)}px)`;g.setTransform(d,0,0,d,140*d,140*d);g.clearRect(-140,-140,280,280);}else g.translate(rx,ry);g.lineCap='round';g.lineJoin='round';
+          g.rotate(spin*.6+focus*.8);
+          const brackets=()=>{g.beginPath();for(let q=0;q<4;q++){g.save();g.rotate(q*Math.PI/2);g.moveTo(gp+L,-5);g.lineTo(gp,0);g.lineTo(gp+L,5);g.restore();}g.stroke();};
+          g.strokeStyle='rgba(0,0,0,.5)';g.lineWidth=4.5;brackets();
+          g.globalCompositeOperation='lighter';g.shadowColor=red;g.shadowBlur=14+lock*10;g.strokeStyle=red;g.lineWidth=2.2+lock*.6;brackets();
+          g.shadowBlur=0;g.strokeStyle='rgba(255,190,195,.9)';g.lineWidth=1;brackets();
+          g.rotate(-spin*1.6);g.setLineDash([6,9]);g.strokeStyle=`rgba(255,60,80,${.28+bloom*.4})`;g.lineWidth=1.4;g.beginPath();g.arc(0,0,gp+L+9,0,6.283);g.stroke();g.setLineDash([]);
+          g.shadowColor=red;g.shadowBlur=10;g.fillStyle='#ff5b6b';g.beginPath();g.arc(0,0,2.3,0,6.283);g.fill();g.restore();}
       }
       const bits=[];
       const api_={el:c,
@@ -1402,9 +1468,12 @@
         rubble(x,y,r0,tones,col){if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;const pal=(tones||[]).map(c=>`rgb(${c.join(',')})`).concat(['#2a302c','#474d46','#5b5f55'],col?[col,col,col]:[]);for(let n=0;n<260;n++){const a=Math.random()*6.283,r=Math.random()*r0*.8,v=3+Math.random()*13,sh=[];for(let k=0,m=4+(Math.random()*3|0);k<m;k++){const q=(k+Math.random()*.7)/m*6.283,l=.4+Math.random()*.4;sh.push([Math.cos(q)*l,Math.sin(q)*l]);}
           bits.push({x:x+Math.cos(a)*r,y:y+Math.sin(a)*r,vx:Math.cos(a)*v,vy:Math.sin(a)*v-2,col:pal[Math.random()*pal.length|0],s:2+Math.pow(Math.random(),3)*13,sh,r:0,w:(Math.random()-.5)*.4,t:performance.now(),life:1500+Math.random()*1500});}if(bits.length>900)bits.splice(0,bits.length-900);},
         move(x,y){mx=x;my=y;seen=true;},
-        trigger(x,y){mx=x;my=y;held=true;shot(x,y);clearInterval(autoT);autoT=setInterval(()=>{if(!held||!gunOn()){clearInterval(autoT);return;}shot(mx,my);},115);},
+        trigger(x,y,touch){mx=x;my=y;held=true;clearInterval(autoT);if(touch&&deep()){gun3.aim(x,y);setTimeout(()=>{if(api.active&&gunOn()&&!S.paused)shot(mx,my);},90);}else shot(x,y);autoT=setInterval(()=>{if(!held||!gunOn()||S.paused){clearInterval(autoT);return;}shot(mx,my);},115);},
         release(){held=false;clearInterval(autoT);},
-        active:()=>gunOn()||lastFrame?.sink||hole||collapse||fx.length||casings.length||bits.length,
+        // the light map it stands in, looked at every fourth frame
+        light(buf){if(gun3?.on&&!(lightTurn++&3)){const l=gunLights(buf);if(hole)l.push({x:hole.x,y:hole.y,z:520,color:[.55,.36,1],power:1.1});gun3.lights=l;}},
+        still(){if(gun3?.showing)gun3.frame(performance.now());},
+        active:()=>gunOn()||gun3?.showing||lastFrame?.sink||hole||collapse||fx.length||casings.length||bits.length,
         frame(now,dt){
           size();g.setTransform(DPR,0,0,DPR,0,0);g.clearRect(0,0,innerWidth,innerHeight);
           const k=Math.min(3,dt||1);bloom*=Math.pow(.9,k);rec*=Math.pow(.78,k);flash*=Math.pow(.45,k);shake*=Math.pow(.8,k);
@@ -1421,11 +1490,17 @@
           for(let i=bits.length-1;i>=0;i--){const b=bits[i],t=(now-b.t)/b.life;if(t>=1){bits.splice(i,1);continue;}b.vy+=.35*k;const nx=b.x+b.vx*k,ny=b.y+b.vy*k;if(solidAt(nx,ny)){if(!solidAt(b.x,ny))b.vx*=-.4;else{b.vy*=-.3;b.vx*=.6;}}else{b.x=nx;b.y=ny;}b.vx*=.985;g.globalAlpha=t<.6?1:1-(t-.6)/.4;g.fillStyle=b.col;if(b.sh){if(Math.abs(b.vx)+Math.abs(b.vy)>1)b.r+=b.w*k;const c=Math.cos(b.r)*b.s,q=Math.sin(b.r)*b.s;g.beginPath();b.sh.forEach(([u,v],n)=>g[n?'lineTo':'moveTo'](b.x+u*c-v*q,b.y+u*q+v*c));g.fill();}else g.fillRect(b.x-b.s/2,b.y-b.s/2,b.s,b.s);}
           g.globalAlpha=1;
           for(let i=casings.length-1;i>=0;i--){const q=casings[i];q.age=(q.age||0)+k;q.vy+=.5*k;
-            const nx=q.x+q.vx*k,ny=q.y+q.vy*k;
-            if(solidAt(nx,ny)){if(!solidAt(q.x,ny)){q.vx*=-.45;}else{q.vy*=-.42;q.vx*=.75;q.vr=q.vx*.15;if(Math.abs(q.vy)<1.2){q.vy=0;q.vx*=.85;q.rest=(q.rest||0)+k;}}if(Math.abs(q.vy)>2)Sound.event(['clank']);}else{q.x=nx;q.y=ny;}
+            const nx=q.x+q.vx*k,ny=q.y+q.vy*k;if(q.free&&!solidAt(nx,ny))q.free=false;   // thrown out in front of the page: it lands on the next thing below, not inside what it flew over
+            if(!q.free&&solidAt(nx,ny)){if(!solidAt(q.x,ny)){q.vx*=-.45;}else{q.vy*=-.42;q.vx*=.75;q.vr=q.vx*.15;if(Math.abs(q.vy)<1.2){q.vy=0;q.vx*=.85;q.rest=(q.rest||0)+k;}}if(Math.abs(q.vy)>2){if(gun3?.on)gun3.sounds.brass();else Sound.event(['clank']);}}else{q.x=nx;q.y=ny;}
             q.r+=q.vr*k;if(q.y>innerHeight+20||q.age>420){casings.splice(i,1);continue;}
             g.save();g.globalAlpha=Math.min(1,(420-q.age)/60);g.translate(q.x,q.y);g.rotate(q.r);g.fillStyle='#d9a441';g.fillRect(-5,-2.2,10,4.4);g.fillStyle='#fff3c0';g.fillRect(-5,-2.2,10,1);g.fillStyle='#8a6420';g.fillRect(3,-2.2,2,4.4);g.restore();}
-          if(!gunOn()){wasOn=false;return;}
+          const on=gunOn();raise(on);
+          // the wheel has the floor while it's open: the pistol holds its last picture
+          if(gun3?.showing&&!radial){gun3.aim(mx,my);gun3.frame(now);}
+          if(!on||radial||!deep())rc.style.display='none';
+          if(!on){wasOn=false;return;}
+          if(deep()){wasOn=true;if(!radial)reticle(rg,k);return;}
+          if(!softwareGL()&&!gunP.done&&now-asked<2500)return;   // on its way
           if(!wasOn){wasOn=true;focus=1;}
           // the gun: swings round to the pointer, kicks back along its barrel
           const [x0,y0]=anchor(),want=Math.atan2(my-y0,mx-x0);gunA=gunA==null?want:gunA+(want-gunA)*Math.min(1,.35*k);
@@ -1454,29 +1529,17 @@
             g.fillStyle=fg;g.beginPath();for(let n=0;n<14;n++){const a=n/14*6.283,r=n&1?L*.35:L*(.7+Math.random()*.5);g.lineTo(Math.cos(a)*r*1.4+L*.3,Math.sin(a)*r*.8);}g.closePath();g.fill();}
           g.restore();
           if(flash>.1){g.save();g.globalCompositeOperation='lighter';const lg=g.createRadialGradient(flashAt[0],flashAt[1],0,flashAt[0],flashAt[1],220);lg.addColorStop(0,`rgba(255,200,120,${.22*flash})`);lg.addColorStop(1,'rgba(255,160,80,0)');g.fillStyle=lg;g.fillRect(flashAt[0]-220,flashAt[1]-220,440,440);g.restore();}
-          // the reticle: red neon brackets that trail the pointer on a spring, spread when it moves or fires, and close in
-          // on the target when it settles; an outer ring of dashes turns slowly, faster while firing
-          if(seen){if(rx==null){rx=mx;ry=my;}const ox=rx,oy=ry;rx+=(mx-rx)*Math.min(1,.38*k);ry+=(my-ry)*Math.min(1,.38*k);
-            const sp=Math.hypot(rx-ox,ry-oy);move+=(Math.min(1,sp/14)-move)*.25;focus=Math.max(0,focus-.03*k);spin+=(.004+bloom*.05)*k;
-            lock+=((solidAt(rx,ry)?1:0)-lock)*.2;   // over something solid it tightens and burns brighter: locked on
-            const gp=6-lock*2+bloom*30+move*16+focus*30,L=9+lock*2,red=lock>.5?'#ff4258':'#ff2d43';g.save();g.translate(rx,ry);g.lineCap='round';g.lineJoin='round';
-            g.rotate(spin*.6+focus*.8);
-            const brackets=()=>{g.beginPath();for(let q=0;q<4;q++){g.save();g.rotate(q*Math.PI/2);g.moveTo(gp+L,-5);g.lineTo(gp,0);g.lineTo(gp+L,5);g.restore();}g.stroke();};
-            g.strokeStyle='rgba(0,0,0,.5)';g.lineWidth=4.5;brackets();
-            g.globalCompositeOperation='lighter';g.shadowColor=red;g.shadowBlur=14+lock*10;g.strokeStyle=red;g.lineWidth=2.2+lock*.6;brackets();
-            g.shadowBlur=0;g.strokeStyle='rgba(255,190,195,.9)';g.lineWidth=1;brackets();
-            g.rotate(-spin*1.6);g.setLineDash([6,9]);g.strokeStyle=`rgba(255,60,80,${.28+bloom*.4})`;g.lineWidth=1.4;g.beginPath();g.arc(0,0,gp+L+9,0,6.283);g.stroke();g.setLineDash([]);
-            g.shadowColor=red;g.shadowBlur=10;g.fillStyle='#ff5b6b';g.beginPath();g.arc(0,0,2.3,0,6.283);g.fill();g.restore();}
+          reticle(g,k);
         }};
       // the black hole
       function drawHole(now){
         const sk=lastFrame?.sink;
-        if(sk){const x=(sk.x+.5)*CELL,y=(sk.y+.5)*CELL;if(!hole){hole={x,y,t:now};holeParts=[];Sound.event(['hole']);}hole.x=x;hole.y=y;hole.last=now;}
+        if(sk){const x=screenX(sk.x+.5),y=screenY(sk.y+.5);if(!hole){hole={x,y,t:now};holeParts=[];Sound.event(['hole']);}hole.x=x;hole.y=y;hole.last=now;}
         else if(hole&&now-hole.last>120){collapse={x:hole.x,y:hole.y,t:now,R:hole.R||20};hole=null;shake=Math.min(10,shake+6);Sound.event(['collapse']);}
         if(hole){
           // what it's actually eating: the nearest hole the engine reports, its reach, what it swallowed and how fast
-          const eh=(lastFrame?.holes||[]).reduce((b,h)=>{const d=Math.hypot((h.x+.5)*CELL-hole.x,(h.y+.5)*CELL-hole.y);return !b||d<b.d?{h,d}:b;},null)?.h;
-          if(eh){const fed=Math.max(0,eh.ate-(hole.ate??eh.ate));hole.ate=eh.ate;hole.feed=(hole.feed||0)*.9+fed*.1;hole.diet=eh.diet;hole.reach=eh.r*CELL;}
+          const eh=(lastFrame?.holes||[]).reduce((b,h)=>{const d=Math.hypot(screenX(h.x+.5)-hole.x,screenY(h.y+.5)-hole.y);return !b||d<b.d?{h,d}:b;},null)?.h;
+          if(eh){const fed=Math.max(0,eh.ate-(hole.ate??eh.ate));hole.ate=eh.ate;hole.feed=(hole.feed||0)*.9+fed*.1;hole.diet=eh.diet;hole.reach=eh.r*CELL*view.sx;}
           const feast=Math.min(1,(hole.feed||0)/6);
           const age=(now-hole.t)/1000,R=hole.R=10+Math.min(1,age/.5)*16+feast*6,{x,y}=hole,D=Math.ceil(R*12);
           // a deep violet pull round it, glowing faintly at the edge
@@ -1520,7 +1583,7 @@
         if (!f.far && S.lights && lastFrame && lastFrame.snowLights && f.y < 220) {
           let best = null, strength = 0;
           for (const b of lastFrame.snowLights) {
-            const dx = f.x - b[0]*CELL, dy = f.y - b[1]*CELL;
+            const dx = f.x - screenX(b[0]), dy = f.y - screenY(b[1]);
             const k = b[3] * Math.max(0, 1 - Math.hypot(dx,dy)/150);
             if (k > strength) { strength = k; best = b; }
           }
@@ -1547,13 +1610,16 @@
     let idleNow = false;
     function requestFrame(now, idle, minGap = 14) {
       idleNow = idle;
+      if (S.paused && lastFrame && !inputQ.length && !stepsRequested && !needsFrame) return;
       if (!busy && bufs && now - lastSent > (idle ? 250 : Math.max(minGap, S.labFrameInterval || 14))) {
-        if (down && !S.worldTool && S.tool !== -1 && !AMBIENT) {
+        if (down && !S.paused && !S.worldTool && S.tool !== -1 && !AMBIENT) {
           if (S.tool === FIREWORK) { if (holdN++ % 10 === 0) q(['launch', px, py]); }
           else if (S.tool === LIGHTNING) { if (holdN++ % 25 === 0) q(['strike', px, py]); }
           else q(['paint', px, py, px, py, S.tool, S.brush]);
         }
         const input = inputQ; inputQ = [];
+        needsFrame = false;
+        if (stepsRequested) { input.push(['singleStep']); stepsRequested--; }
         // The world runs on real time: when frames come slower than 60 a second, a frame takes two steps, so water and fire
         // don't move in slow motion. The laboratory's slow speeds keep one step a frame on purpose.
         simDebt = Math.min(2.5, simDebt + (lastSent ? (now - lastSent) / 16.67 : 1));
@@ -1589,6 +1655,15 @@
         cv.style.transform = !cfg.materialAware && sk > 0.3 ? `translate(${((R() - 0.5) * sk).toFixed(1)}px,${((R() - 0.5) * sk).toFixed(1)}px)` : '';
         drawTextureFragments(lastFrame);
         pending = false;
+      }
+      // Leave the last composited frame intact. A worker reply, manual
+      // edit, view change, single-step or resume wakes the loop on demand.
+      if (!AMBIENT && S.paused) {
+        if ((lastFrame || busy) && !inputQ.length && !stepsRequested && !needsFrame) {
+          cancelAnimationFrame(raf);
+          sleeping = true;
+        }
+        return;
       }
       if (S.snowing || flakes.length || lastFrame?.sink || cinematic.length) { updateAir(dt); drawAir(); airCv.dataset.dirty='1'; } else if (airCv.dataset.dirty) { ax.clearRect(0, 0, airCv.width, airCv.height); delete airCv.dataset.dirty; }
       if (flakes.length) airCv.dataset.dirty = 1;
@@ -1787,8 +1862,8 @@
       else if (id === 'lights') setOpt('lightMode', (S.lightMode + 1) % 4);
       else if (id === 'look') setOpt('sharp', !S.sharp);
       else if (id === 'sound') { if (Sound.on) { Sound.disable(); S.sound = false; } else S.sound = Sound.enable(); }
-      else if (id === 'pause') setOpt('paused', !S.paused);
-      else if (id === 'reset') { if(cfg.rigid && document.querySelector('#run')){document.querySelector('#run').click();return;} stop(); setTimeout(start, 60); return; }
+      else if (id === 'pause') { setOpt('paused', !S.paused); return; }
+      else if (id === 'reset') { if(cfg.rigid && document.querySelector('#run')){document.querySelector('#run').click();return;} stop(true); start(); return; }
       else if (id === 'close') { if(api.settingsPanel)api.settingsPanel.querySelector('[data-restore]').click();else stop(); return; }
       syncHud();
     }
@@ -2377,7 +2452,7 @@
         hud.append(tuck);
         try{if(sessionStorage.getItem('havoc-bar-tucked')==='1')hud.classList.add('tucked');}catch(_){}
       }
-      S.worldTool=['shoot',1];
+      S.worldTool=['shoot',1];S.worldName='shoot';S.worldLabel='Shoot';   // the phone's bar names what's in hand
       selectGroup(0);
       setupRadial(tools);   // on a phone it opens from the Tool wheel button on the bar
       if(api.settingsPanel)settings.append(api.settingsPanel);
@@ -2457,7 +2532,11 @@
       e.stopPropagation();   // the app underneath shouldn't react while the page is matter
       if (radial && e.key === 'Escape') { e.preventDefault(); radial.close(); return; }
       if (api.openRadial && (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey))) { e.preventDefault(); api.openRadial(mouse.x || innerWidth / 2, mouse.y || innerHeight / 2); return; }
-      if (e.key === 'Escape' || (e.key === 'H' && e.shiftKey)) { e.preventDefault(); stop(); return; }
+      if (e.key === 'Escape' || (e.key.toLowerCase() === 'h' && e.shiftKey)) {
+        e.preventDefault();
+        if (!e.repeat) stop();
+        return;
+      }
       const t = TOOLS.find(t => t.key && t.key === e.key);
       if (t) { S.worldTool=null; S.tool = t.id; e.preventDefault(); syncHud(); return; }
       const k = e.key.toLowerCase(), map = { i: 'ignite', s: 'snowfall', p: 'look', t: 'storm', v: 'heat' };
@@ -2466,17 +2545,100 @@
       else if (e.key === '[') S.brush = Math.max(1, S.brush - 1);
       else if (e.key === ']') S.brush = Math.min(16, S.brush + 1);
     }
-    const toGrid = e => [Math.floor(e.clientX / CELL), Math.floor(e.clientY / CELL)];
+    // Keep the worker, its grid and its rigid bodies in the capture's coordinate
+    // system. Only the projection changes when the browser or lab stage moves.
+    let surface, backing, labStage, stageObserver, capture, anchors;
+    const view = { x:0, y:0, sx:1, sy:1 };
+    const gridX = x => (x - view.x) / (CELL * view.sx);
+    const gridY = y => (y - view.y) / (CELL * view.sy);
+    const screenX = x => view.x + x * CELL * view.sx;
+    const screenY = y => view.y + y * CELL * view.sy;
+    const cell = (x,y) => [Math.floor(gridX(x)), Math.floor(gridY(y))];
+    const toGrid = e => cell(e.clientX, e.clientY);
+    // Keep Living World emitters on their captured cards as the page reflows.
+    function sceneRect(el) {
+      if (!anchors) return el.getBoundingClientRect();
+      if (!anchors.has(el)) anchors.set(el,el.getBoundingClientRect());
+      const r=anchors.get(el), {x,y,sx,sy}=view;
+      return {left:x+r.left*sx, right:x+r.right*sx, top:y+r.top*sy,
+        bottom:y+r.bottom*sy, width:r.width*sx, height:r.height*sy, sx, sy};
+    }
+    function paintBacking() {
+      // Normally the real DOM supplies the pristine pixels. Once it reflows,
+      // use the captured textures behind the live damage and debris instead.
+      const g = backing.getContext('2d');
+      g.setTransform(DPR,0,0,DPR,0,0);
+      g.drawImage(pageBack,0,0,W*CELL,H*CELL);
+      for (const t of textureAtlas) {
+        if (detachedIds.has(t.id)) continue;
+        g.drawImage(t.canvas,t.x*CELL,t.y*CELL,t.canvas.width/DPR,t.canvas.height/DPR);
+      }
+    }
+    function fitScene() {
+      if (!ready || !capture || !surface) return;
+      const r = labStage?.getBoundingClientRect();
+      if (!innerWidth || !innerHeight || (r && (!r.width || !r.height))) return;
+      const sx = r ? r.width/capture.width : Math.min(innerWidth/capture.width,innerHeight/capture.height);
+      const sy = r ? r.height/capture.height : sx;
+      const x = r ? r.left-capture.left*sx : (innerWidth-capture.width*sx)/2;
+      const y = r ? r.top-capture.top*sy : (innerHeight-capture.height*sy)/2;
+      Object.assign(view,{x,y,sx,sy});
+      surface.style.transform = 'translate('+x+'px,'+y+'px) scale('+sx+','+sy+')';
+      const moved = x!==0 || y!==0 || sx!==1 || sy!==1;
+      if (moved && !backing && pageBack && textureAtlas) {
+        backing = document.createElement('canvas');
+        backing.width = cv.width; backing.height = cv.height;
+        backing.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none';
+        paintBacking();
+        surface.prepend(backing);
+      }
+      if (backing) backing.hidden = !moved;
+      if (!labStage) {
+        // Keep the original aspect ratio even when a phone rotates.
+        host.style.setProperty('background',moved && backing ? 'rgb('+textureBackdrop.join(',')+')' : 'none','important');
+        host.style.setProperty('pointer-events',moved ? 'auto' : 'none','important');
+      }
+    }
+    function mountScene() {
+      anchors = new WeakMap();
+      capture = labStage?.getBoundingClientRect() || {left:0,top:0,width:innerWidth,height:innerHeight};
+      surface = document.createElement('div');
+      surface.style.cssText='position:fixed;left:0;top:0;transform-origin:0 0;pointer-events:none';
+      surface.style.width=W*CELL+'px';
+      surface.style.height=H*CELL+'px';
+      root.insertBefore(surface,airCv);
+      surface.append(cv);
+      if (textureCanvas) surface.insertBefore(textureCanvas,cfg.rigid ? null : cv);
+      if (labStage) {
+        const r = capture;
+        surface.style.clipPath='inset('+[r.top,W*CELL-r.right,H*CELL-r.bottom,r.left].map(n=>Math.max(0,n)+'px').join(' ')+')';
+        stageObserver=new ResizeObserver(fitScene);
+        stageObserver.observe(labStage);
+        addEventListener('scroll',fitScene,true);
+      }
+      fitScene();
+    }
 
     /* ---------------- start / stop ---------------- */
     let locked = [], resizeT = 0;
-    const onResize = () => { clearTimeout(resizeT); resizeT = setTimeout(async () => {
-      if (!api.active) return;
-      if (!AMBIENT) { stop(); start(); return; }
-      // ambient: keep the loose snow, water and sand where it was (proportionally), rebuild everything else
-      CELL = cfg.cell || CELL; sizeAir();
-      const L = await rasterize(run); sendInit(L, lay); dispatchEvent(new CustomEvent('elements:ready', { detail: { world: api } }));
-    }, 350); };
+    const onResize = () => {
+      if (!AMBIENT) {
+        radial?.close();
+        sizeAir();
+        fitScene();
+        if(S.paused)arsenal?.still();
+        return;
+      }
+      clearTimeout(resizeT);
+      resizeT = setTimeout(async () => {
+        if (!api.active) return;
+        CELL = cfg.cell || CELL; sizeAir();
+        const my = run, L = await rasterize(my);
+        if (!L || !api.active || my!==run) return;
+        sendInit(L, lay);
+        dispatchEvent(new CustomEvent('elements:ready',{detail:{world:api}}));
+      },350);
+    };
     async function start() {
       if (api.active) return;
       api.active = true; api.stats = null; const my = ++run;
@@ -2488,16 +2650,7 @@
       const st = document.createElement('style'); st.textContent = CSS + 'canvas.air{position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none}'; root.appendChild(st);
       cv = document.createElement('canvas'); cv.className = 'sim'; airCv = document.createElement('canvas'); airCv.className = 'air'; ax = airCv.getContext('2d');
       // Lab controls live outside the stage; restrict the interactive overlay to its bounds.
-      const labStage=cfg.materialAware&&!AMBIENT?document.querySelector('#stage'):null;
-      if(labStage&&document.querySelector('#experiment')){
-        const clipStage=()=>{const r=labStage.getBoundingClientRect();cv.style.clipPath='inset('+Math.max(0,r.top)+'px '+Math.max(0,innerWidth-r.right)+'px '+Math.max(0,innerHeight-r.bottom)+'px '+Math.max(0,r.left)+'px)';};
-        clipStage();
-        const observer=new ResizeObserver(clipStage);observer.observe(labStage);
-        const refresh=()=>clipStage();addEventListener('resize',refresh);addEventListener('scroll',refresh,true);
-        const labHost=host;
-        const cleanup=new MutationObserver(()=>{if(!labStage.isConnected||!labHost.isConnected){observer.disconnect();cleanup.disconnect();removeEventListener('resize',refresh);removeEventListener('scroll',refresh,true);}});
-        cleanup.observe(document.documentElement,{childList:true,subtree:true});
-      }
+      labStage = cfg.materialAware && !AMBIENT && document.querySelector('#experiment') ? document.querySelector('#stage') : null;
       if (AMBIENT) { cv.style.pointerEvents = 'none'; cv.style.cursor = 'default'; }
       const busyEl = document.createElement('div'); busyEl.className = 'busy'; busyEl.textContent = AMBIENT ? '' : 'MATERIALISING';
       arsenal=makeArsenal();root.append(cv, airCv, arsenal.el, busyEl);
@@ -2520,13 +2673,14 @@
       lightPage = (L.bodyBg[0] * 0.3 + L.bodyBg[1] * 0.59 + L.bodyBg[2] * 0.11) > 128;
       S.glow = AMBIENT ? (lightPage ? 0.35 : 0.8) : (lightPage ? 0.6 : 1);
       sendInit(L, null);
+      if (!AMBIENT) mountScene();
       addEventListener('pointermove', onMouse, { passive: true });
       addEventListener('resize', onResize);
       if (!AMBIENT) {
-        cv.addEventListener('pointerdown', e => { if (e.button === 2) return; down = true; holdN = 1; try { cv.setPointerCapture(e.pointerId); } catch (_) {} [px, py] = toGrid(e); if(S.worldTool){const [kind,power]=S.worldTool;if(kind==='cut'&&cfg.rigid){q(['slice',px,py,px,py]);return;}if(kind==='dig'){digToggle(px,py,e);return;}if(kind==='shoot'&&arsenal&&cfg.materialAware&&!AMBIENT){arsenal.trigger(e.clientX,e.clientY);return;}if(kind==='shoot'){const r=document.createElement('div');r.className='reticle';r.style.left=e.clientX+'px';r.style.top=e.clientY+'px';root.append(r);setTimeout(()=>r.remove(),500);}api.worldEffect(kind,e.clientX,e.clientY,Math.max(18,S.brush*CELL*3),power);return;} if (S.tool === FIREWORK) q(['launch', px, py]); else if (S.tool === LIGHTNING) q(['strike', px, py]); else q(['paint', px, py, px, py, S.tool, S.brush]); });
+        cv.addEventListener('pointerdown', e => { if (e.button === 2) return; down = true; holdN = 1; try { cv.setPointerCapture(e.pointerId); } catch (_) {} [px, py] = toGrid(e); if(S.worldTool){const [kind,power]=S.worldTool;if(kind==='cut'&&cfg.rigid){q(['slice',px,py,px,py]);return;}if(kind==='dig'){digToggle(px,py,e);return;}if(kind==='shoot'&&arsenal&&cfg.materialAware&&!AMBIENT){arsenal.trigger(e.clientX,e.clientY,e.pointerType==='touch');return;}if(kind==='shoot'){const r=document.createElement('div');r.className='reticle';r.style.left=e.clientX+'px';r.style.top=e.clientY+'px';root.append(r);setTimeout(()=>r.remove(),500);}api.worldEffect(kind,e.clientX,e.clientY,Math.max(18,S.brush*CELL*3),power);return;} if (S.tool === FIREWORK) q(['launch', px, py]); else if (S.tool === LIGHTNING) q(['strike', px, py]); else q(['paint', px, py, px, py, S.tool, S.brush]); });
         // a quick swipe with no button held ploughs settled snow aside
         let lastPlough=null;
-        cv.addEventListener('pointermove', e => { arsenal?.move(e.clientX,e.clientY); if(!down&&cfg.materialAware&&!AMBIENT){const [gx,gy]=toGrid(e);if(lastPlough){const ddx=gx-lastPlough[0],ddy=gy-lastPlough[1];if(Math.hypot(ddx,ddy)>=3)q(['plough',gx,gy,ddx,ddy]);}lastPlough=[gx,gy];}
+        cv.addEventListener('pointermove', e => { arsenal?.move(e.clientX,e.clientY); if(!down&&cfg.materialAware&&!AMBIENT){const [gx,gy]=toGrid(e);if(lastPlough&&!S.paused){const ddx=gx-lastPlough[0],ddy=gy-lastPlough[1];if(Math.hypot(ddx,ddy)>=3)q(['plough',gx,gy,ddx,ddy]);}lastPlough=[gx,gy];}
           if (down && S.worldTool?.[0]==='grab') q(['worldEffect','drag',...toGrid(e),1,1]);
           if (down && S.worldTool?.[0]==='cut') { const [x, y] = toGrid(e); if (Math.abs(x - px) + Math.abs(y - py) >= 1) { q(['slice', px, py, x, y]); px = x; py = y; } return; }
           if (!down || S.worldTool) return; const [x, y] = toGrid(e); if (S.tool !== FIREWORK && S.tool !== LIGHTNING) q(['paint', px, py, x, y, S.tool, S.brush]); px = x; py = y; });
@@ -2538,12 +2692,22 @@
         buildHud();
       }
       lastT = performance.now(); raf = requestAnimationFrame(loop);
-      if (AMBIENT) dispatchEvent(new CustomEvent('elements:ready', { detail: { world: api } }));
+      dispatchEvent(new CustomEvent('elements:ready', { detail: { world: api } }));
     }
-    function stop() {
+    function stop(rebuilding = false) {
       if (!api.active) return;
+      clearTimeout(resizeT);
+      stageObserver?.disconnect();
+      removeEventListener('scroll',fitScene,true);
+      surface=backing=labStage=stageObserver=capture=anchors=pageBack=null;
+      Object.assign(view,{x:0,y:0,sx:1,sy:1});
+      arsenal?.release();
+      inputQ = []; busy = pending = sleeping = false;
+      lastFrame = bufs = redraw = null; lastSent = simDebt = 0;
+      S.paused = needsFrame = false; stepsRequested = 0;
       closeLab?.();
       well?.close(true); radial = null; api.openRadial = null;
+      gun3?.stow();
       api.active = false; run++; cancelAnimationFrame(raf); down = false; ready = false;
       if (!AMBIENT) document.documentElement.classList.remove('havoc-open');
       if (unTilt) { const u = unTilt; unTilt = null; u(); }
@@ -2558,15 +2722,20 @@
       // unanswered questions would hang, or be answered by the next world
       for (const w of [...statsWaiters.splice(0), ...countWaiters.values()]) w(null);
       countWaiters.clear();
+      // The engine owns the exit path. Hosts should not guess from keys,
+      // since Escape can also mean closing the wheel or a settings panel.
+      if (!AMBIENT && !rebuilding) {
+        api.settingsPanel = null;
+        dispatchEvent(new CustomEvent('elements:stopped', { detail: { world: api } }));
+      }
     }
-    api.start = start; api.stop = stop;
+    api.start = start; api.stop = () => stop();
     api.stats_ = () => new Promise(res => { if (!port) return res(null); statsWaiters.push(res); port.post({ t: 'stats' }); });
 
     /* ---------------- what the rest of Cadence can ask of a world (ambient) ---------------- */
-    const cell = (x, y) => [Math.floor(x / CELL), Math.floor(y / CELL)];
     Object.assign(api, {
       M,
-      get CELL() { return CELL; },
+      sceneRect,
       // drop matter at a screen point (life range for fire-like things)
       sparks(x, y, n = 6, width = 20) { if (!ready) return; const [cx, cy] = cell(x, y); q(['sparks', cx, cy, n | 0, Math.max(1, width / CELL)]); },
       spawn(x, y, m, r = 2, chance = 0.6, lo = 10, hi = 30) { if (!ready) return; const [cx, cy] = cell(x, y); q(['spawn', cx, cy, m, r, chance, lo | 0, Math.max(lo + 1, hi | 0)]); },
@@ -2577,6 +2746,8 @@
       melt(x, y, r = 40, rx = r) { if (!ready) return; const [cx, cy] = cell(x, y); q(['melt', cx, cy, Math.max(1, Math.round(r / CELL)), Math.max(1, Math.round(rx / CELL))]); },
       // { snow, everywhere, wind, rain, storm, lights: 'twinkle'|'chase'|'steady'|null, palette }
       set(o) {
+        if ('paused' in o) setOpt('paused', !!o.paused);
+        if (('renderStyle' in o && o.renderStyle !== S.renderStyle) || ('glow' in o && o.glow !== S.glow)) invalidate();
         if ('intensity' in o && Number.isFinite(o.intensity)) setOpt('intensity',Math.max(0,Math.min(1,o.intensity)));
         if ('renderStyle' in o && Number.isInteger(o.renderStyle)) S.renderStyle = Math.max(0, Math.min(4, o.renderStyle));
         if ('glow' in o && Number.isFinite(o.glow)) S.glow = Math.max(0, Math.min(2, o.glow));
@@ -2604,14 +2775,13 @@
       // Cadence (2026-11-19): a picture bursts into its own pixels. left, top, width, height in page pixels; rgba is the
       // picture already scaled to one value per cell (cellsW × cellsH); the blast at bx, by with power (cells per frame)
       pixels(left, top, cellsW, cellsH, rgba, bx, by, power = 2.2) { if (!ready) return; const [x0, y0] = cell(left, top), [cx, cy] = cell(bx, by); q(['pixels', x0, y0, cellsW, cellsH, cx, cy, power, rgba]); },
-      get cellSize() { return CELL; },
       // Havoc's words as page pixels (Cadence, 2026-11-19): rgba and bgIdx are one value per cell for the cellsW × cellsH
       // area at page left/top; bgCols is [r, g, b, …] for the bgIdx values. unstamp(rect) lets go of a thrown word
       // (no rect: everything Havoc stamped)
       stamp(left, top, cellsW, cellsH, rgba, bgIdx, bgCols) { if (!ready) return; const [x0, y0] = cell(left, top); q(['stamp', x0, y0, cellsW, cellsH, rgba, bgIdx, bgCols]); },
-      unstamp(rc) { if (!ready) return; if (!rc) return q(['unstamp', -1]); q(['unstamp', Math.floor(rc.left / CELL), Math.floor(rc.top / CELL), Math.ceil(rc.right / CELL), Math.ceil(rc.bottom / CELL)]); },
+      unstamp(rc) { if (!ready) return; if (!rc) return q(['unstamp', -1]); q(['unstamp', ...cell(rc.left,rc.top), Math.ceil(gridX(rc.right)), Math.ceil(gridY(rc.bottom))]); },
       // what's at these page points: a Uint8Array of materials, one per point (Cadence, 2026-11-19, for Havoc's words)
-      probe(xy) { return new Promise(res => { if (!port || !ready) return res(null); const id = ++countId, pts = new Int32Array(xy.length); for (let k = 0; k < xy.length; k++) pts[k] = Math.floor(xy[k] / CELL); countWaiters.set(id, res); port.post({ t: 'probe', id, pts }, [pts.buffer]); }); },
+      probe(xy) { return new Promise(res => { if (!port || !ready) return res(null); const id = ++countId, pts = new Int32Array(xy.length); for (let k = 0; k < xy.length; k++) pts[k] = Math.floor(k%2 ? gridY(xy[k]) : gridX(xy[k])); countWaiters.set(id, res); port.post({ t: 'probe', id, pts }, [pts.buffer]); }); },
       firework(x, y) { const [cx, cy] = cell(x, y); q(['launch', cx, cy]); },
       jar(rc) { q(['jar', Math.floor(rc.left / CELL), Math.floor(rc.top / CELL), Math.floor(rc.right / CELL) - 1, Math.floor(rc.bottom / CELL) - 1]); },
       clear(m) { q(['clear', m === undefined ? -1 : m]); },
@@ -2626,7 +2796,7 @@
       labBounds(left,top,right,bottom) { const [x0,y0]=cell(left,top),[x1,y1]=cell(right,bottom);q(['labBounds',x0,y0,x1,y1]); },
       worldEffect(kind,x,y,r,power=1) { const [cx,cy]=cell(x,y); if(kind==='sink')r=Math.max(r,180); const size=r; if(kind==='shoot')r=70; /* the slider sizes the hole, not how far it looks for a word */ if(kind==='drop'){q(['dropAt',cx,cy,0,0]);return;} q(['worldEffect',kind,cx,cy,Math.ceil(r/CELL),power,kind==='shoot'?size/CELL:0]); emitCinematic(kind,x,y,r,power); },
       labSpeed(rate) { S.labFrameInterval=14/Math.max(.1,Math.min(1,rate)); },
-      singleStep() { setOpt('paused',true); q(['singleStep']); },
+      singleStep() { setOpt('paused',true); stepsRequested++; wake(); },
       dropAt(x,y,vx=0,vy=0,spin=0) { const [cx,cy]=cell(x,y); q(['dropAt',cx,cy,vx,vy,spin]); },
       clearAt(x, y, r) { const [cx, cy] = cell(x, y); q(['clearAt', cx, cy, Math.ceil(r / CELL)]); },
       // how many cells of a material are inside a screen rect (async: the engine has the grid)
@@ -2636,10 +2806,15 @@
       // Cadence: what's living in the pools, { fish, frogs, pads, jumping }
       life() { return new Promise(res => { if (!port) return res(null); const id = ++countId; countWaiters.set(id, res); port.post({ t: 'life', id }); }); },
       fish() { return new Promise(res => { if (!port) return res(0); const id = ++countId; countWaiters.set(id, res); port.post({ t: 'fish', id }); }); },
-      count(rc, m) { return new Promise(res => { if (!port) return res(0); const id = ++countId; countWaiters.set(id, res); port.post({ t: 'count', id, m, rect: [Math.floor(rc.left / CELL), Math.floor(rc.top / CELL), Math.ceil(rc.right / CELL), Math.ceil(rc.bottom / CELL)] }); }); },
+      count(rc, m) { return new Promise(res => { if (!port) return res(0); const id = ++countId; countWaiters.set(id, res); port.post({ t: 'count', id, m, rect: [...cell(rc.left,rc.top), Math.ceil(gridX(rc.right)), Math.ceil(gridY(rc.bottom))] }); }); },
       // counts of every material (async): { [material]: cells }
       counts() { return api.stats_().then(s => (s && s.counts) || {}); },
-      get options() { return { ...S }; }
+    });
+    // Object.assign evaluates getters once, leaving callers with stale options.
+    Object.defineProperties(api, {
+      options: { enumerable:true, get: () => ({ ...S }) },
+      CELL: { enumerable:true, get: () => CELL },
+      cellSize: { enumerable:true, get: () => CELL }
     });
     // Cadence: the tools, for the phone controller (havoc.js)
     api.toolList = () => [...TOOLS.filter(t => t.key).map(t => ({ key: t.key, name: t.name, id: String(t.id), color: t.color })),
